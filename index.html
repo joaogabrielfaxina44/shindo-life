@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Shindo Spin Monitor</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1>🌀 Shindo Spin Monitor</h1>
+    <span class="sub">OCR local de Bloodlines · Shindo Life</span>
+  </header>
+
+  <main class="layout">
+    <!-- COLUNA ESQUERDA: captura e seleção -->
+    <section class="col">
+      <div class="card">
+        <div class="btn-row">
+          <button id="btnSelect" class="btn primary">Selecionar Janela do Roblox</button>
+          <button id="btnToggle" class="btn" disabled>Iniciar / Pausar Monitoramento</button>
+          <button id="btnClear" class="btn">Limpar Seleção</button>
+          <button id="btnSound" class="btn">Testar Som</button>
+          <button id="btnMute" class="btn" title="Mutar/desmutar">🔊 Som ligado</button>
+        </div>
+        <div class="video-wrap" id="videoWrap">
+          <video id="video" autoplay muted playsinline></video>
+          <canvas id="overlay"></canvas>
+          <div class="placeholder" id="placeholder">Nenhuma captura ativa.<br>Clique em "Selecionar Janela do Roblox".</div>
+        </div>
+        <p class="hint">Depois de iniciar a captura, arraste sobre o vídeo para desenhar a caixa ao redor do nome da Bloodline.</p>
+      </div>
+
+      <div class="card">
+        <h3>Prévia do OCR (O que o leitor está vendo)</h3>
+        <canvas id="preview" width="300" height="80"></canvas>
+        <div class="controls">
+          <label class="chk"><input type="checkbox" id="invert" checked> Inverter Cores</label>
+          <label class="rng">Contraste / Limiar: <b id="thrVal">128</b>
+            <input type="range" id="threshold" min="0" max="255" value="128">
+          </label>
+          <label class="rng">Intervalo:
+            <select id="interval">
+              <option value="800">0.8s</option>
+              <option value="1200" selected>1.2s</option>
+              <option value="2000">2.0s</option>
+            </select>
+          </label>
+        </div>
+      </div>
+    </section>
+
+    <!-- COLUNA DIREITA: decisão -->
+    <section class="col">
+      <div class="card status neutral" id="statusCard">
+        <div class="status-title" id="statusTitle">Aguardando captura...</div>
+        <div class="status-name" id="statusName">—</div>
+        <div class="status-note" id="statusNote"></div>
+      </div>
+
+      <div class="card">
+        <div class="ocr-info">
+          <div><span class="lbl">Texto bruto do OCR:</span> <code id="rawText">—</code></div>
+          <div><span class="lbl">Similaridade:</span> <b id="similarity">—</b></div>
+          <div><span class="lbl">Motor OCR:</span> <span id="ocrState">carregando...</span></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <label class="lbl" for="manual">Testar nome manualmente</label>
+        <div class="manual">
+          <input id="manual" type="text" placeholder="Ex: Shado, Kagoku, Mud..." autocomplete="off">
+          <button id="btnManual" class="btn primary">Testar</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Histórico Recente</h3>
+        <ul id="history" class="history"><li class="empty">Nenhuma leitura ainda.</li></ul>
+      </div>
+    </section>
+  </main>
+
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+  <script src="script.js"></script>
+</body>
+</html>
