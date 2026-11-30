@@ -1,33 +1,50 @@
 /* ============================================================================
- * Shindo Spin Monitor — Motor de 2 Slots Independentes + Zoom + Flutuante
+ * Shindo Spin Monitor — v5 (Extrator de Ícone do Pergaminho + OCR PT/EN + 2 Slots)
  * ============================================================================ */
 (function () {
   'use strict';
 
-  /* ==================== 1. BASE DE DADOS ==================== */
+  /* ==================== 1. PREPARAÇÃO DO BANCO + PORTUGUÊS ==================== */
   const norm = s => String(s || '')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .replace(/[^a-z0-9]/g, '');
 
+  const ptMap = typeof PT_ALIASES !== 'undefined' ? PT_ALIASES : {};
   const BLOODLINES = (typeof RAW_BLOODLINES !== 'undefined' ? RAW_BLOODLINES : []).map(row => {
     const [name, category, rarity, score, farm, boss, pvp, bestFor, note, aliases = []] = row;
     const key = norm(name);
-    const keys = Array.from(new Set([key, ...aliases.map(norm)].filter(Boolean)));
+    const extraPt = ptMap[name] || [];
+    const keys = Array.from(new Set([key, ...aliases.map(norm), ...extraPt.map(norm)].filter(Boolean)));
     return { name, key, keys, category, rarity, score, farm, boss, pvp, bestFor, note };
   });
 
   const BY_KEY = {};
-  BLOODLINES.forEach(b => b.keys.forEach(k => { if (!BY_KEY[k]) BY_KEY[k] = b; }));
+  const BY_NAME_NORM = {};
+  BLOODLINES.forEach(b => {
+    BY_NAME_NORM[b.key] = b;
+    b.keys.forEach(k => { if (!BY_KEY[k]) BY_KEY[k] = b; });
+  });
 
-  // Palavras da tela do jogo após o giro que DEVEM ser ignoradas
+  // Frases fixas da UI do Roblox (em Português e Inglês) removidas ANTES da busca
+  const UI_PHRASES_REGEX = [
+    /espa[cço0]*\s*de\s*linha\s*de\s*sangue\s*#?\s*\d*/gi,
+    /linha\s*de\s*sangue\s*#?\s*\d*/gi,
+    /bloodline\s*slot\s*#?\s*\d*/gi,
+    /clique\s*aqui\s*para\s*girar/gi,
+    /click\s*here\s*to\s*spin/gi,
+    /click\s*to\s*spin/gi,
+    /girar\s*novamente/gi
+  ];
+
   const IGNORE_WORDS = new Set([
-    'click', 'to', 'spin', 'spins', 'spinning', 'girar', 'novamente', 'again',
+    'click', 'here', 'to', 'spin', 'spins', 'spinning', 'girar', 'novamente', 'again',
+    'espaco', 'linha', 'de', 'do', 'da', 'no', 'na', 'para', 'clique', 'aqui', 'rodar',
     'slot', 'slot1', 'slot2', 'slot3', 'slot4', 'bloodline', 'bloodlines',
-    'kekkei', 'genkai', 'element', 'elements', 'edit', 'back', 'menu', 'bag',
-    'rarity', 'full', 'level', 'lvl', 'max', 'you', 'got', 'unlocked', 'equip',
-    'locked', 'lock', 'roll', 'reroll'
+    'kekkei', 'genkai', 'element', 'elements', 'elemento', 'edit', 'editar',
+    'back', 'voltar', 'menu', 'bag', 'bolsa', 'rarity', 'raridade', 'full',
+    'level', 'nivel', 'lvl', 'max', 'you', 'got', 'unlocked', 'equip', 'equipar'
   ]);
 
   /* ==================== 2. FUZZY MATCHING ==================== */
@@ -47,25 +64,32 @@
   }
 
   const similarity = (a, b) => {
-    const maxLen = Math.max(a.length, b.length);
-    return maxLen ? 1 - levenshtein(a, b) / maxLen : 0;
+    const m = Math.max(a.length, b.length);
+    return m ? 1 - levenshtein(a, b) / m : 0;
   };
 
   const minThresholdForKey = k => (k.length <= 4 ? 0.86 : k.length === 5 ? 0.80 : 0.76);
 
+  function cleanUIText(rawText) {
+    let cleaned = String(rawText || '');
+    for (const rx of UI_PHRASES_REGEX) cleaned = cleaned.replace(rx, ' | ');
+    return cleaned;
+  }
+
   function extractCandidates(rawText) {
+    const cleaned = cleanUIText(rawText);
     const cands = new Set();
-    for (const line of String(rawText || '').split(/[\r\n|]+/)) {
-      const words = line
-        .replace(/[^a-zA-Z0-9\s-]/g, ' ')
+    for (const seg of cleaned.split(/[\r\n|]+/)) {
+      const words = seg
+        .replace(/[^a-zA-ZÀ-ÿ0-9\s-]/g, ' ')
         .split(/\s+/)
         .map(w => w.trim())
         .filter(w => {
           const nw = norm(w);
-          return nw.length >= 2 && !IGNORE_WORDS.has(nw);
+          return nw.length >= 2 && !/^\d+$/.test(nw) && !IGNORE_WORDS.has(nw);
         });
       if (!words.length) continue;
-      cands.add(norm(words.join('')));
+      if (words.length <= 4) cands.add(norm(words.join('')));
       for (let i = 0; i < words.length; i++) {
         cands.add(norm(words[i]));
         if (words[i + 1]) cands.add(norm(words[i] + words[i + 1]));
@@ -136,9 +160,8 @@
     return 'spin';
   }
 
-  /* ==================== 4. ÁUDIO & VOZ EM SEGUNDO PLANO ==================== */
-  let audioCtx = null;
-  let muted = false;
+  /* ==================== 4. ÁUDIO & VOZ ==================== */
+  let audioCtx = null, muted = false;
 
   function ensureAudio() {
     try {
@@ -169,17 +192,14 @@
   function playAlert(slotIdx, verdict, topTier) {
     if (muted) return;
     if (verdict === 'lock' && topTier) {
-      // Vitória / Meta S+: 3 tons crescentes fortes
       playTone(880, 0.00, 0.12, 'triangle', 0.28);
       playTone(1174.66, 0.13, 0.12, 'triangle', 0.28);
       playTone(1567.98, 0.26, 0.28, 'triangle', 0.32);
     } else if (verdict === 'lock' || verdict === 'maybe') {
-      // Boa: 2 tons suaves (Slot 2 um pouco mais agudo para diferenciar de ouvido)
       const base = slotIdx === 2 ? 740 : 659.25;
       playTone(base, 0.00, 0.15, 'sine', 0.22);
       playTone(base * 1.33, 0.17, 0.22, 'sine', 0.24);
     } else if ($('rerollBeep').checked) {
-      // Bip curto grave indicando que já leu e pode girar de novo
       playTone(slotIdx === 2 ? 260 : 210, 0.00, 0.07, 'sine', 0.10);
     }
   }
@@ -190,34 +210,260 @@
       window.speechSynthesis.cancel();
       const acao = verdict === 'lock' ? 'Travar!' : verdict === 'maybe' ? 'Razoável' : 'Girar de novo';
       const u = new SpeechSynthesisUtterance(`Slot ${slotIdx}: ${b.name}. ${acao}`);
-      u.lang = 'pt-BR';
-      u.rate = 1.18;
+      u.lang = 'pt-BR'; u.rate = 1.18;
       window.speechSynthesis.speak(u);
     } catch (_) {}
   }
 
-  /* ==================== 5. ESTADO DOS 2 SLOTS, CAPTURA & ZOOM ==================== */
+  /* ==================== 5. EXTRATOR AUTOMÁTICO DE ÍCONE DO PERGAMINHO ==================== */
+  // Cor bege padrão do pergaminho do Shindo Life (calibrada na captura real)
+  const PARCHMENT_RGB = [221, 207, 146];
+  const scanCanvas = document.createElement('canvas');
+  const scanCtx = scanCanvas.getContext('2d', { willReadFrequently: true });
+  const icon16 = document.createElement('canvas'); icon16.width = 16; icon16.height = 16;
+  const icon16Ctx = icon16.getContext('2d', { willReadFrequently: true });
+
+  function isScrollIconPixel(r, g, b) {
+    const isParchment = r >= 195 && r <= 245 && g >= 182 && g <= 232 && b >= 122 && b <= 196 && (r - b) >= 20;
+    const isWhiteBanner = r >= 230 && g >= 226 && b >= 212;
+    return !isParchment && !isWhiteBanner;
+  }
+
+  function ncc(a, b) {
+    if (!a || !b || a.length !== b.length) return 0;
+    const n = a.length; let ma = 0, mb = 0;
+    for (let i = 0; i < n; i++) { ma += a[i]; mb += b[i]; }
+    ma /= n; mb /= n;
+    let num = 0, da = 0, db = 0;
+    for (let i = 0; i < n; i++) { const xa = a[i] - ma, xb = b[i] - mb; num += xa * xb; da += xa * xa; db += xb * xb; }
+    return da > 0 && db > 0 ? num / Math.sqrt(da * db) : 0;
+  }
+
+  /**
+   * Localiza automaticamente o ícone quadrado (~1:1) dentro do pergaminho do Shindo Life,
+   * ignorando o título "Espaço de Linha de Sangue #1/#2" e o fundo bege.
+   * Retorna { px: number[768], bboxInROI: {x,y,w,h} | null } ou null.
+   */
+  function extractIconFromSource(source, sx, sy, sw, sh, iconPreviewEl) {
+    const scale = Math.min(1, 320 / Math.max(sw, sh, 1));
+    const cw = Math.max(16, Math.round(sw * scale));
+    const ch = Math.max(16, Math.round(sh * scale));
+    scanCanvas.width = cw;
+    scanCanvas.height = ch;
+    // Preenche com bege caso a fonte seja um PNG transparente importado da Wiki
+    scanCtx.fillStyle = `rgb(${PARCHMENT_RGB[0]},${PARCHMENT_RGB[1]},${PARCHMENT_RGB[2]})`;
+    scanCtx.fillRect(0, 0, cw, ch);
+    scanCtx.drawImage(source, sx, sy, sw, sh, 0, 0, cw, ch);
+
+    const data = scanCtx.getImageData(0, 0, cw, ch).data;
+    const mx = Math.floor(cw * 0.04); // ignora borda lateral de madeira do pergaminho
+    const minRowHits = Math.max(4, Math.round(cw * 0.04));
+
+    const bands = [];
+    let inBand = false, bStart = 0;
+    for (let y = 2; y < ch - 2; y++) {
+      let cnt = 0;
+      for (let x = mx; x < cw - mx; x++) {
+        const i = (y * cw + x) * 4;
+        if (isScrollIconPixel(data[i], data[i + 1], data[i + 2])) cnt++;
+      }
+      if (cnt >= minRowHits) {
+        if (!inBand) { inBand = true; bStart = y; }
+      } else if (inBand) {
+        inBand = false;
+        bands.push([bStart, y - 1]);
+      }
+    }
+    if (inBand) bands.push([bStart, ch - 3]);
+
+    let bestBox = null;
+    for (const [y0, y1] of bands) {
+      const bh = y1 - y0 + 1;
+      if (bh < Math.max(12, ch * 0.10)) continue;
+
+      // Conta colunas ativas nessa faixa para isolar o bloco horizontal principal
+      let bestRun = null, runStart = -1;
+      for (let x = mx; x < cw - mx; x++) {
+        let colHits = 0;
+        for (let y = y0; y <= y1; y++) {
+          const i = (y * cw + x) * 4;
+          if (isScrollIconPixel(data[i], data[i + 1], data[i + 2])) colHits++;
+        }
+        if (colHits >= Math.max(2, Math.floor(bh * 0.08))) {
+          if (runStart < 0) runStart = x;
+        } else if (runStart >= 0) {
+          const rw = x - runStart;
+          if (!bestRun || rw > bestRun.w) bestRun = { x: runStart, w: rw };
+          runStart = -1;
+        }
+      }
+      if (runStart >= 0) {
+        const rw = (cw - mx) - runStart;
+        if (!bestRun || rw > bestRun.w) bestRun = { x: runStart, w: rw };
+      }
+      if (!bestRun) continue;
+
+      const aspect = bestRun.w / bh;
+      // O título "Espaço de Linha de Sangue" tem aspect ~ 6..9; o ícone tem aspect ~ 0.72..1.38!
+      if (aspect >= 0.68 && aspect <= 1.42 && bestRun.w >= 12) {
+        const area = bestRun.w * bh;
+        if (!bestBox || area > bestBox.area) {
+          bestBox = { x: bestRun.x, y: y0, w: bestRun.w, h: bh, area };
+        }
+      }
+    }
+
+    if (iconPreviewEl) {
+      const pctx = iconPreviewEl.getContext('2d');
+      pctx.fillStyle = '#dcd1a5';
+      pctx.fillRect(0, 0, iconPreviewEl.width, iconPreviewEl.height);
+      if (bestBox) {
+        pctx.imageSmoothingEnabled = true;
+        pctx.drawImage(scanCanvas, bestBox.x, bestBox.y, bestBox.w, bestBox.h, 2, 2, iconPreviewEl.width - 4, iconPreviewEl.height - 4);
+      }
+    }
+
+    if (!bestBox) return null;
+
+    icon16Ctx.fillStyle = `rgb(${PARCHMENT_RGB[0]},${PARCHMENT_RGB[1]},${PARCHMENT_RGB[2]})`;
+    icon16Ctx.fillRect(0, 0, 16, 16);
+    icon16Ctx.imageSmoothingEnabled = true;
+    icon16Ctx.imageSmoothingQuality = 'high';
+    icon16Ctx.drawImage(scanCanvas, bestBox.x, bestBox.y, bestBox.w, bestBox.h, 0, 0, 16, 16);
+    const id = icon16Ctx.getImageData(0, 0, 16, 16).data;
+    const px = new Array(16 * 16 * 3);
+    let k = 0;
+    for (let i = 0; i < id.length; i += 4) { px[k++] = id[i]; px[k++] = id[i + 1]; px[k++] = id[i + 2]; }
+
+    return {
+      px,
+      bboxNorm: { x: bestBox.x / cw, y: bestBox.y / ch, w: bestBox.w / cw, h: bestBox.h / ch }
+    };
+  }
+
+  /* ==================== 6. BANCO DE ÍCONES + IMPORTADOR DA WIKI ==================== */
+  const LS_ROIS = 'shindoSpin_rois_v5', LS_ICONS = 'shindoSpin_icons_v5';
+  let iconMem = []; // [{ key, px }]
+
+  function loadIconMem() {
+    iconMem = [];
+    if (typeof BUILTIN_ICON_SIGS !== 'undefined' && Array.isArray(BUILTIN_ICON_SIGS)) {
+      BUILTIN_ICON_SIGS.forEach(it => { if (it && it.key && Array.isArray(it.px)) iconMem.push({ key: it.key, px: it.px }); });
+    }
+    try {
+      const saved = JSON.parse(localStorage.getItem(LS_ICONS));
+      if (Array.isArray(saved)) {
+        saved.forEach(it => { if (it && it.key && Array.isArray(it.px)) upsertIconSig(it.key, it.px, false); });
+      }
+    } catch (_) {}
+    updateMemBadge();
+  }
+
+  function saveIconMem() {
+    try { localStorage.setItem(LS_ICONS, JSON.stringify(iconMem)); } catch (_) {}
+    updateMemBadge();
+  }
+
+  function updateMemBadge() {
+    const unique = new Set(iconMem.map(i => i.key)).size;
+    $('memCount').textContent = `${unique} de 171 ícones`;
+  }
+
+  function upsertIconSig(bKey, px, persist = true) {
+    if (!bKey || !Array.isArray(px) || px.length !== 768) return;
+    for (const item of iconMem) {
+      if (ncc(item.px, px) >= 0.965) {
+        item.key = bKey;
+        if (persist) saveIconMem();
+        return;
+      }
+    }
+    iconMem.push({ key: bKey, px });
+    if (persist) saveIconMem();
+  }
+
+  function matchIconSig(px) {
+    if (!px) return null;
+    let best = null;
+    for (const item of iconMem) {
+      const s = ncc(px, item.px);
+      if (s >= 0.87 && (!best || s > best.score)) {
+        const b = BY_NAME_NORM[item.key] || BY_KEY[item.key];
+        if (b) best = { b, score: s };
+      }
+    }
+    return best;
+  }
+
+  /** Importa todos os arquivos de ícone de uma pasta salva da Wiki (Ctrl+S) */
+  async function importWikiFiles(fileList) {
+    const rawMap = typeof WIKI_ICON_MAP !== 'undefined' ? WIKI_ICON_MAP : {};
+    const fileLookup = {};
+    Object.entries(rawMap).forEach(([fname, bName]) => {
+      const base = norm(fname.replace(/\.[a-z0-9]+$/i, ''));
+      fileLookup[base] = norm(bName);
+    });
+    // Também aceita arquivos cujo nome seja diretamente o nome da Bloodline
+    BLOODLINES.forEach(b => { fileLookup[b.key] = b.key; });
+
+    let imported = 0;
+    for (const file of Array.from(fileList)) {
+      if (!/\.(png|webp|jpg|jpeg|gif)$/i.test(file.name) && !file.type.startsWith('image/')) continue;
+      // Remove sufixos como "Jokei2.png", "scale-to-width-down", "(1)"
+      const cleanBase = norm(file.name.replace(/\.[a-z0-9]+$/i, '').replace(/\(\d+\)$/, ''));
+      let bKey = fileLookup[cleanBase];
+      if (!bKey) {
+        // Procura prefixo correspondente no mapa da Wiki
+        for (const [k, val] of Object.entries(fileLookup)) {
+          if (k.length >= 4 && cleanBase === k) { bKey = val; break; }
+        }
+      }
+      if (!bKey) continue;
+
+      try {
+        const bmp = await createImageBitmap(file);
+        const extracted = extractIconFromSource(bmp, 0, 0, bmp.width, bmp.height, null);
+        if (extracted && extracted.px) {
+          upsertIconSig(bKey, extracted.px, false);
+          imported++;
+        } else {
+          // Fallback direto 16x16 sobre fundo bege se o ícone ocupar 100% do quadro
+          icon16Ctx.fillStyle = `rgb(${PARCHMENT_RGB[0]},${PARCHMENT_RGB[1]},${PARCHMENT_RGB[2]})`;
+          icon16Ctx.fillRect(0, 0, 16, 16);
+          icon16Ctx.drawImage(bmp, 0, 0, 16, 16);
+          const d = icon16Ctx.getImageData(0, 0, 16, 16).data, px = [];
+          for (let i = 0; i < d.length; i += 4) px.push(d[i], d[i + 1], d[i + 2]);
+          upsertIconSig(bKey, px, false);
+          imported++;
+        }
+        if (bmp.close) bmp.close();
+      } catch (_) {}
+    }
+    saveIconMem();
+    alert(imported > 0
+      ? `Sucesso! ${imported} imagens de Bloodlines foram importadas e salvas no navegador.`
+      : 'Nenhum ícone da Wiki reconhecido nessa pasta. Certifique-se de salvar a página "Bloodline" da Wiki (Ctrl+S -> Página Completa) e selecionar a pasta "_files".');
+  }
+
+  /* ==================== 7. CAPTURA, ZOOM & COORDENADAS ==================== */
   const video = $('video'), overlay = $('overlay'), octx = overlay.getContext('2d');
   const viewport = $('videoViewport'), stage = $('videoStage');
   const AREA_COLORS = { 1: '#ff3b5c', 2: '#facc15' };
-  const LS_ROIS = 'shindoSpin_rois_v4', LS_MEM = 'shindoSpin_vismem_v4';
 
   let stream = null, monitoring = false, loopTimer = null;
-  let toolMode = '1'; // '1', '2', ou 'pan'
-  let zoom = 1;
+  let toolMode = '1', zoom = 1;
   let rois = { 1: null, 2: null };
 
   const slotState = {
-    1: { current: null, pinned: false, lastKey: null, sawTransition: true, prevSig: null },
-    2: { current: null, pinned: false, lastKey: null, sawTransition: true, prevSig: null }
+    1: { current: null, pinned: false, lastKey: null, sawTransition: true, prevSig: null, lastUnknownIconPx: null },
+    2: { current: null, pinned: false, lastKey: null, sawTransition: true, prevSig: null, lastUnknownIconPx: null }
   };
 
   const workCanvases = { 1: document.createElement('canvas'), 2: document.createElement('canvas') };
-  const sigCanvas = document.createElement('canvas'); sigCanvas.width = 16; sigCanvas.height = 16;
-  const sigCtx = sigCanvas.getContext('2d', { willReadFrequently: true });
+  const frameSigCanvas = document.createElement('canvas'); frameSigCanvas.width = 16; frameSigCanvas.height = 16;
+  const frameSigCtx = frameSigCanvas.getContext('2d', { willReadFrequently: true });
 
   let worker = null, workerReady = false;
-  let visualMem = [];
   const historyList = [];
 
   async function selectWindow() {
@@ -245,21 +491,16 @@
     drawOverlay();
   }
 
-  /* ---- ZOOM & PAN ---- */
   function setZoom(nextZoom, clientX, clientY) {
     const clamped = Math.min(4, Math.max(1, Math.round(nextZoom * 100) / 100));
     if (clamped === zoom) return;
-
-    // Mantém o ponto sob o mouse (ou o centro) firme durante o zoom
     const rect = viewport.getBoundingClientRect();
     const relX = clientX != null ? (clientX - rect.left + viewport.scrollLeft) / (viewport.scrollWidth || 1) : 0.5;
     const relY = clientY != null ? (clientY - rect.top + viewport.scrollTop) / (viewport.scrollHeight || 1) : 0.5;
-
     zoom = clamped;
     stage.style.width = `${zoom * 100}%`;
     stage.style.height = `${zoom * 100}%`;
     $('zoomVal').textContent = `${Math.round(zoom * 100)}%`;
-
     resizeOverlay();
     viewport.scrollLeft = relX * viewport.scrollWidth - (clientX != null ? clientX - rect.left : viewport.clientWidth / 2);
     viewport.scrollTop = relY * viewport.scrollHeight - (clientY != null ? clientY - rect.top : viewport.clientHeight / 2);
@@ -273,7 +514,6 @@
     stage.classList.toggle('pan-mode', mode === 'pan');
   }
 
-  /* ---- COORDENADAS PROPORCIONAIS (considerando object-fit: contain + zoom) ---- */
   function getVideoDisplayRect() {
     const r = overlay.getBoundingClientRect();
     const vw = video.videoWidth, vh = video.videoHeight;
@@ -305,13 +545,12 @@
     const dpr = forcedDpr || Math.min(window.devicePixelRatio || 1, 4096 / maxDim);
     octx.setTransform(dpr, 0, 0, dpr, 0, 0);
     octx.clearRect(0, 0, r.width, r.height);
-
     const vr = getVideoDisplayRect();
     [1, 2].forEach(idx => {
       const q = rois[idx]; if (!q) return;
       const x = vr.x + q.x * vr.w, y = vr.y + q.y * vr.h, w = q.w * vr.w, h = q.h * vr.h;
       const color = AREA_COLORS[idx];
-      octx.fillStyle = idx === 1 ? 'rgba(255, 59, 92, 0.14)' : 'rgba(250, 204, 21, 0.14)';
+      octx.fillStyle = idx === 1 ? 'rgba(255,59,92,0.14)' : 'rgba(250,204,21,0.14)';
       octx.fillRect(x, y, w, h);
       octx.strokeStyle = color; octx.lineWidth = 2; octx.setLineDash([6, 4]);
       octx.strokeRect(x, y, w, h); octx.setLineDash([]);
@@ -324,14 +563,12 @@
   overlay.addEventListener('pointerdown', e => {
     if (!video.videoWidth && toolMode !== 'pan') return;
     overlay.setPointerCapture(e.pointerId);
-    // Botão do meio (1) ou modo Mover -> arrastar a área ampliada
     if (toolMode === 'pan' || e.button === 1 || e.altKey) {
       panOrigin = { x: e.clientX, y: e.clientY, sl: viewport.scrollLeft, st: viewport.scrollTop };
       return;
     }
     dragOrigin = pointerToNorm(e);
   });
-
   overlay.addEventListener('pointermove', e => {
     if (panOrigin) {
       viewport.scrollLeft = panOrigin.sl - (e.clientX - panOrigin.x);
@@ -340,13 +577,9 @@
     }
     if (!dragOrigin) return;
     const p = pointerToNorm(e), idx = Number(toolMode);
-    rois[idx] = {
-      x: Math.min(dragOrigin.x, p.x), y: Math.min(dragOrigin.y, p.y),
-      w: Math.abs(p.x - dragOrigin.x), h: Math.abs(p.y - dragOrigin.y)
-    };
+    rois[idx] = { x: Math.min(dragOrigin.x, p.x), y: Math.min(dragOrigin.y, p.y), w: Math.abs(p.x - dragOrigin.x), h: Math.abs(p.y - dragOrigin.y) };
     drawOverlay();
   });
-
   function finishPointer() {
     panOrigin = null;
     if (!dragOrigin) return;
@@ -357,15 +590,9 @@
   }
   overlay.addEventListener('pointerup', finishPointer);
   overlay.addEventListener('pointercancel', finishPointer);
-
   viewport.addEventListener('wheel', e => {
-    if (!e.ctrlKey && zoom === 1) return;
-    if (e.ctrlKey) {
-      e.preventDefault();
-      setZoom(zoom + (e.deltaY < 0 ? 0.5 : -0.5), e.clientX, e.clientY);
-    }
+    if (e.ctrlKey) { e.preventDefault(); setZoom(zoom + (e.deltaY < 0 ? 0.5 : -0.5), e.clientX, e.clientY); }
   }, { passive: false });
-
   window.addEventListener('resize', resizeOverlay);
   if (typeof ResizeObserver !== 'undefined') new ResizeObserver(resizeOverlay).observe(viewport);
 
@@ -377,124 +604,108 @@
     } catch (_) {}
   }
 
-  /* ==================== 6. PRÉ-PROCESSAMENTO & ASSINATURA VISUAL ==================== */
-  function computeSignature(roi) {
-    if (!roi || !video.videoWidth) return null;
-    const sx = roi.x * video.videoWidth, sy = roi.y * video.videoHeight;
-    const sw = Math.max(2, roi.w * video.videoWidth), sh = Math.max(2, roi.h * video.videoHeight);
-    sigCtx.drawImage(video, sx, sy, sw, sh, 0, 0, 16, 16);
-    const data = sigCtx.getImageData(0, 0, 16, 16).data, px = new Array(16 * 16 * 3);
-    let sum = 0, k = 0;
-    for (let i = 0; i < data.length; i += 4) {
-      px[k++] = data[i]; px[k++] = data[i + 1]; px[k++] = data[i + 2];
-      sum += data[i] + data[i + 1] + data[i + 2];
-    }
-    const mean = sum / px.length;
-    let v = 0; for (let i = 0; i < px.length; i++) v += (px[i] - mean) ** 2;
-    return { px, std: Math.sqrt(v / px.length) };
+  /* ==================== 8. PRÉ-PROCESSAMENTO AUTO-FUNDO P/ OCR ==================== */
+  function computeFrameSig(source, sx, sy, sw, sh) {
+    frameSigCtx.drawImage(source, sx, sy, sw, sh, 0, 0, 16, 16);
+    const d = frameSigCtx.getImageData(0, 0, 16, 16).data, px = new Array(768);
+    let k = 0;
+    for (let i = 0; i < d.length; i += 4) { px[k++] = d[i]; px[k++] = d[i + 1]; px[k++] = d[i + 2]; }
+    return px;
   }
 
-  function ncc(a, b) {
-    if (!a || !b || a.length !== b.length) return 0;
-    const n = a.length; let ma = 0, mb = 0;
-    for (let i = 0; i < n; i++) { ma += a[i]; mb += b[i]; }
-    ma /= n; mb /= n;
-    let num = 0, da = 0, db = 0;
-    for (let i = 0; i < n; i++) { const xa = a[i] - ma, xb = b[i] - mb; num += xa * xb; da += xa * xa; db += xb * xb; }
-    return da > 0 && db > 0 ? num / Math.sqrt(da * db) : 0;
-  }
-
-  function preprocessSlot(idx) {
-    const roi = rois[idx], prev = $('prev' + idx), pctx = prev.getContext('2d');
-    if (!roi || !video.videoWidth) {
-      pctx.fillStyle = '#0e1424'; pctx.fillRect(0, 0, prev.width, prev.height);
-      pctx.fillStyle = '#8a96b3'; pctx.font = '12px system-ui, sans-serif';
-      pctx.fillText(`Slot ${idx} não selecionado`, 14, 40);
-      return null;
-    }
-    const sx = roi.x * video.videoWidth, sy = roi.y * video.videoHeight;
-    const sw = Math.max(2, roi.w * video.videoWidth), sh = Math.max(2, roi.h * video.videoHeight);
-
-    // Upscale 2.5x + borda branca de 14px para leitura precisa em textos pequenos
+  /**
+   * Pré-processa a imagem para o OCR removendo automaticamente o fundo bege/branco do pergaminho
+   * (ou fundo escuro) e mascarando o ícone quadrado para não gerar letras falsas!
+   */
+  function preprocessOCRFromSource(source, sx, sy, sw, sh, iconBBoxNorm, ocrPrevEl, workCanvas) {
     const pad = 14;
-    const rw = Math.min(1300, Math.max(40, Math.round(sw * 2.5)));
-    const rh = Math.min(450, Math.max(28, Math.round(sh * 2.5)));
-    const canvas = workCanvases[idx];
-    canvas.width = rw + pad * 2;
-    canvas.height = rh + pad * 2;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const rw = Math.min(1200, Math.max(40, Math.round(sw * 2.2)));
+    const rh = Math.min(500, Math.max(28, Math.round(sh * 2.2)));
+    workCanvas.width = rw + pad * 2;
+    workCanvas.height = rh + pad * 2;
+    const ctx = workCanvas.getContext('2d', { willReadFrequently: true });
     ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillRect(0, 0, workCanvas.width, workCanvas.height);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(video, sx, sy, sw, sh, pad, pad, rw, rh);
+    ctx.drawImage(source, sx, sy, sw, sh, pad, pad, rw, rh);
 
     const img = ctx.getImageData(pad, pad, rw, rh), d = img.data;
-    const thr = Number($('threshold').value) || 135;
-    const inv = $('invert').checked, boost = $('colorBoost').checked;
+    // Estima cor mediana do fundo amostrado nas bordas internas
+    const rs = [], gs = [], bs = [];
+    const stepX = Math.max(1, Math.floor(rw / 16)), stepY = Math.max(1, Math.floor(rh / 16));
+    for (let y = 2; y < rh - 2; y += stepY) {
+      for (let x = 2; x < rw - 2; x += stepX) {
+        const i = (y * rw + x) * 4;
+        rs.push(d[i]); gs.push(d[i + 1]); bs.push(d[i + 2]);
+      }
+    }
+    rs.sort((a, b) => a - b); gs.sort((a, b) => a - b); bs.sort((a, b) => a - b);
+    const mid = Math.floor(rs.length / 2);
+    const bgR = rs[mid] || 220, bgG = gs[mid] || 207, bgB = bs[mid] || 150;
+    const bgLum = 0.299 * bgR + 0.587 * bgG + 0.114 * bgB;
+
+    const sens = Number($('threshold').value) || 65;
+    const autoBg = $('autoBg').checked;
+
     for (let i = 0; i < d.length; i += 4) {
-      const lum = boost ? Math.max(d[i], d[i + 1], d[i + 2]) : (0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
-      let bin = lum >= thr ? 255 : 0;
-      if (inv) bin = 255 - bin;
-      d[i] = d[i + 1] = d[i + 2] = bin; d[i + 3] = 255;
+      const r = d[i], g = d[i + 1], b = d[i + 2];
+      let isInk = false;
+      if (autoBg) {
+        // Se o fundo é claro/pergaminho (bgLum > 125), ignora faixa branca decorativa e pega qualquer letra escura ou colorida!
+        const isWhiteBrush = bgLum > 125 && r >= 228 && g >= 224 && b >= 208;
+        const dist = Math.hypot(r - bgR, g - bgG, b - bgB);
+        isInk = !isWhiteBrush && dist >= sens;
+      } else {
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        isInk = bgLum > 125 ? lum < (255 - sens) : lum > sens;
+      }
+      const v = isInk ? 0 : 255; // Tinta preta (0) em papel branco (255)
+      d[i] = d[i + 1] = d[i + 2] = v; d[i + 3] = 255;
     }
     ctx.putImageData(img, pad, pad);
 
-    pctx.fillStyle = '#ffffff'; pctx.fillRect(0, 0, prev.width, prev.height);
-    const sc = Math.min(prev.width / canvas.width, prev.height / canvas.height);
-    const dw = canvas.width * sc, dh = canvas.height * sc;
-    pctx.drawImage(canvas, (prev.width - dw) / 2, (prev.height - dh) / 2, dw, dh);
-    return canvas;
+    // Apaga a região do ícone quadrado para o OCR focar 100% nas letras!
+    if (iconBBoxNorm) {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(
+        pad + iconBBoxNorm.x * rw - 3,
+        pad + iconBBoxNorm.y * rh - 3,
+        iconBBoxNorm.w * rw + 6,
+        iconBBoxNorm.h * rh + 6
+      );
+    }
+
+    if (ocrPrevEl) {
+      const pctx = ocrPrevEl.getContext('2d');
+      pctx.fillStyle = '#ffffff';
+      pctx.fillRect(0, 0, ocrPrevEl.width, ocrPrevEl.height);
+      const sc = Math.min(ocrPrevEl.width / workCanvas.width, ocrPrevEl.height / workCanvas.height);
+      const dw = workCanvas.width * sc, dh = workCanvas.height * sc;
+      pctx.drawImage(workCanvas, (ocrPrevEl.width - dw) / 2, (ocrPrevEl.height - dh) / 2, dw, dh);
+    }
+    return workCanvas;
   }
 
   function renderPreviewsOnly() {
     if (!video.videoWidth) return;
-    preprocessSlot(1);
-    preprocessSlot(2);
+    [1, 2].forEach(idx => {
+      const q = rois[idx];
+      if (!q) return;
+      const sx = q.x * video.videoWidth, sy = q.y * video.videoHeight;
+      const sw = Math.max(4, q.w * video.videoWidth), sh = Math.max(4, q.h * video.videoHeight);
+      const ic = extractIconFromSource(video, sx, sy, sw, sh, $('iconPrev' + idx));
+      preprocessOCRFromSource(video, sx, sy, sw, sh, ic && ic.bboxNorm, $('prev' + idx), workCanvases[idx]);
+    });
   }
 
-  /* ==================== 7. MEMÓRIA VISUAL ==================== */
-  function loadVisualMem() {
-    try { const m = JSON.parse(localStorage.getItem(LS_MEM)); if (Array.isArray(m)) visualMem = m; } catch (_) {}
-    $('memCount').textContent = `${visualMem.length} salvas`;
-  }
-  function saveVisualMem() {
-    try { localStorage.setItem(LS_MEM, JSON.stringify(visualMem)); } catch (_) {}
-    $('memCount').textContent = `${visualMem.length} salvas`;
-  }
-  function rememberVisual(bKey, slotIdx, sig) {
-    if (!sig || sig.std < 8) return;
-    for (const item of visualMem) {
-      if (item.slot === slotIdx && ncc(item.px, sig.px) >= 0.97) { item.key = bKey; return; }
-    }
-    visualMem.push({ key: bKey, slot: slotIdx, px: sig.px });
-    if (visualMem.length > 220) visualMem.shift();
-    saveVisualMem();
-  }
-  function lookupVisualMem(slotIdx, sig) {
-    if (!sig || sig.std < 8) return null;
-    let best = null;
-    for (const item of visualMem) {
-      if (item.slot !== slotIdx) continue;
-      const corr = ncc(sig.px, item.px);
-      if (corr >= 0.96 && (!best || corr > best.score)) {
-        const b = BY_KEY[item.key];
-        if (b) best = { b, score: corr, fromVisual: true };
-      }
-    }
-    return best;
-  }
-
-  /* ==================== 8. MOTOR OCR (UM ÚNICO WORKER, 2 SLOTS INDEPENDENTES) ==================== */
+  /* ==================== 9. CICLO DE ANÁLISE (ÍCONE + OCR POR SLOT) ==================== */
   async function initOCR() {
     if (typeof Tesseract === 'undefined') { $('ocrState').textContent = 'offline'; return; }
     try {
       $('ocrState').textContent = 'carregando OCR...';
       worker = await Tesseract.createWorker('eng');
-      await worker.setParameters({
-        tessedit_char_whitelist: 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789- ',
-        tessedit_pageseg_mode: '6'
-      });
+      await worker.setParameters({ tessedit_pageseg_mode: '6' });
       workerReady = true;
       $('ocrState').textContent = 'pronto ✓';
     } catch (e) { console.error(e); $('ocrState').textContent = 'erro no OCR'; }
@@ -519,45 +730,73 @@
 
   function scheduleNext(ms) { clearTimeout(loopTimer); if (monitoring) loopTimer = setTimeout(runCycle, ms); }
 
-  async function processSingleSlot(idx) {
+  /** Analisa uma imagem/vídeo para o Slot idx (usado ao vivo e no auto-teste) */
+  async function analyzeSourceForSlot(idx, source, sx, sy, sw, sh, isLive) {
     const s = slotState[idx];
-    if (!rois[idx]) { $('state' + idx).textContent = 'sem caixa'; return false; }
-
-    const sig = computeSignature(rois[idx]);
-    const canvas = preprocessSlot(idx);
-    const moving = sig && s.prevSig && ncc(sig.px, s.prevSig.px) < 0.87;
-    s.prevSig = sig;
+    const frameSig = computeFrameSig(source, sx, sy, sw, sh);
+    const moving = isLive && s.prevSig && ncc(frameSig, s.prevSig) < 0.88;
+    s.prevSig = frameSig;
 
     if (moving) {
       s.sawTransition = true;
       $('state' + idx).textContent = '🎰 girando...';
       if (s.current) { s.pinned = true; $('pin' + idx).hidden = false; }
-      return true; // indica movimento rápido
+      return true;
     }
 
-    let detected = lookupVisualMem(idx, sig);
-    let raw = '';
-    if (!detected && workerReady && canvas) {
+    // PASSO 1: Extrai o ícone quadrado do pergaminho e compara com o banco de ícones!
+    const iconExtracted = extractIconFromSource(source, sx, sy, sw, sh, $('iconPrev' + idx));
+    const ocrCanvas = preprocessOCRFromSource(source, sx, sy, sw, sh, iconExtracted && iconExtracted.bboxNorm, $('prev' + idx), workCanvases[idx]);
+
+    let detected = iconExtracted ? matchIconSig(iconExtracted.px) : null;
+    let rawDisplay = '';
+    let viaIcon = false;
+
+    if (detected) {
+      viaIcon = true;
+      rawDisplay = `[Ícone] ${detected.b.name}`;
+    } else if (workerReady && ocrCanvas) {
+      // PASSO 2: Lê texto (em Inglês ou Português) e aprende o ícone automaticamente se achar!
       $('state' + idx).textContent = 'lendo...';
-      const { data } = await worker.recognize(canvas);
-      if (!monitoring) return false;
-      raw = (data.text || '').replace(/\s+/g, ' ').trim();
+      const { data } = await worker.recognize(ocrCanvas);
+      if (isLive && !monitoring) return false;
+      rawDisplay = (data.text || '').replace(/\s+/g, ' ').trim();
       detected = matchBloodlineText(data.text || '', false);
-      if (detected && detected.score >= 0.90) rememberVisual(detected.b.key, idx, sig);
-    } else if (detected) {
-      raw = `[Visual] ${detected.b.name}`;
+      if (detected && detected.score >= 0.85 && iconExtracted && iconExtracted.px) {
+        upsertIconSig(detected.b.key, iconExtracted.px, true);
+      }
     }
 
-    $('raw' + idx).textContent = raw || '(aguardando)';
+    $('raw' + idx).textContent = rawDisplay || (iconExtracted ? '[Ícone sem texto]' : '(vazio)');
     $('sim' + idx).textContent = detected ? `${Math.round(detected.score * 100)}%` : '—';
 
     if (detected) {
+      $('teach' + idx).hidden = true;
+      s.lastUnknownIconPx = null;
       const b = detected.b;
-      const isNew = b.key !== s.lastKey || s.sawTransition;
-      $('state' + idx).textContent = 'detectado ✓';
+      const isNew = !isLive || b.key !== s.lastKey || s.sawTransition;
+      $('state' + idx).textContent = viaIcon ? 'ícone reconhecido ✓' : 'texto lido ✓';
       applySlotResult(idx, b, { announce: isNew, playAudio: isNew, pinned: false });
       s.lastKey = b.key;
       s.sawTransition = false;
+    } else if (iconExtracted && iconExtracted.px) {
+      // Há um ícone estabilizado no pergaminho, mas ele ainda não está no banco e o nome não está visível
+      s.sawTransition = true;
+      s.lastUnknownIconPx = iconExtracted.px;
+      if (!s.current) {
+        $('card' + idx).className = 'card status unknown';
+        $('title' + idx).textContent = '🔍 ÍCONE DETECTADO';
+        $('name' + idx).textContent = 'Ícone ainda não salvo';
+        $('pill' + idx).hidden = true;
+        $('metrics' + idx).hidden = true;
+        $('role' + idx).textContent = 'Gire incluindo a parte de baixo do pergaminho OU identifique este ícone 1 vez abaixo (ou carregue a pasta da Wiki):';
+        $('note' + idx).textContent = '';
+      } else {
+        s.pinned = true;
+        $('pin' + idx).hidden = false;
+      }
+      $('teach' + idx).hidden = false;
+      $('state' + idx).textContent = 'ícone novo na tela';
     } else {
       s.sawTransition = true;
       $('state' + idx).textContent = s.current ? '📌 resultado mantido' : 'aguardando giro';
@@ -570,15 +809,21 @@
     if (!monitoring) return;
     let anyMoving = false;
     try {
-      if (rois[1]) anyMoving = (await processSingleSlot(1)) || anyMoving;
-      if (!monitoring) return;
-      if (rois[2]) anyMoving = (await processSingleSlot(2)) || anyMoving;
+      for (const idx of [1, 2]) {
+        const q = rois[idx];
+        if (!q || !video.videoWidth) { $('state' + idx).textContent = 'sem caixa'; continue; }
+        const sx = q.x * video.videoWidth, sy = q.y * video.videoHeight;
+        const sw = Math.max(4, q.w * video.videoWidth), sh = Math.max(4, q.h * video.videoHeight);
+        const mv = await analyzeSourceForSlot(idx, video, sx, sy, sw, sh, true);
+        anyMoving = anyMoving || mv;
+        if (!monitoring) return;
+      }
     } catch (e) { console.error('Erro no ciclo:', e); }
     syncFloatUI();
-    scheduleNext(anyMoving ? 150 : (Number($('interval').value) || 400));
+    scheduleNext(anyMoving ? 140 : (Number($('interval').value) || 350));
   }
 
-  /* ==================== 9. PAINEL DOS 2 SLOTS + HISTÓRICO ==================== */
+  /* ==================== 10. PAINEL DOS 2 SLOTS & HISTÓRICO ==================== */
   function applySlotResult(idx, b, opts = {}) {
     const st = slotState[idx];
     st.current = b;
@@ -588,6 +833,7 @@
     const s = activeScore(b);
     const goalLabel = $('goalMode').selectedOptions[0].text.split('(')[0].trim();
 
+    $('teach' + idx).hidden = true;
     $('pin' + idx).hidden = !st.pinned;
     $('pill' + idx).hidden = false;
     $('metrics' + idx).hidden = false;
@@ -622,38 +868,28 @@
   }
 
   function addHistory(slotIdx, b, verdict, score) {
-    historyList.unshift({
-      slot: slotIdx, key: b.key, name: b.name, verdict, score,
-      time: new Date().toLocaleTimeString('pt-BR')
-    });
+    historyList.unshift({ slot: slotIdx, key: b.key, name: b.name, verdict, score, time: new Date().toLocaleTimeString('pt-BR') });
     if (historyList.length > 10) historyList.pop();
     const ul = $('history'); ul.innerHTML = '';
     historyList.forEach(item => {
       const li = document.createElement('li');
-      const l = document.createElement('span');
-      l.textContent = `${item.time} · Slot ${item.slot} — ${item.name}`;
-      const r = document.createElement('span');
-      r.className = `tag ${item.verdict}`;
+      const l = document.createElement('span'); l.textContent = `${item.time} · Slot ${item.slot} — ${item.name}`;
+      const r = document.createElement('span'); r.className = `tag ${item.verdict}`;
       r.textContent = `${item.score.toFixed(1)} · ${item.verdict === 'lock' ? 'TRAVAR' : item.verdict === 'maybe' ? 'Talvez' : 'Girar'}`;
       li.append(l, r);
-      li.onclick = () => {
-        const found = BY_KEY[item.key];
-        if (found) applySlotResult(item.slot, found, { announce: false, playAudio: false });
-      };
+      li.onclick = () => { const f = BY_KEY[item.key]; if (f) applySlotResult(item.slot, f, { announce: false, playAudio: false }); };
       ul.appendChild(li);
     });
   }
 
-  /* ==================== 10. MINI-JANELA FLUTUANTE POR CIMA DO ROBLOX ==================== */
-  let docPipWin = null;
-  let canvasPipActive = false;
+  /* ==================== 11. MINI-JANELA FLUTUANTE ==================== */
+  let docPipWin = null, canvasPipActive = false;
   const pipCanvas = document.createElement('canvas'); pipCanvas.width = 480; pipCanvas.height = 230;
   const pipCtx = pipCanvas.getContext('2d');
   const pipVideo = $('pipVideo');
 
   async function openFloatingWindow() {
     ensureAudio();
-    // 1) Tenta Document Picture-in-Picture (Chrome / Edge: HTML vivo sempre no topo!)
     if ('documentPictureInPicture' in window) {
       try {
         if (docPipWin && !docPipWin.closed) { docPipWin.focus(); return; }
@@ -691,25 +927,18 @@
         $('floatState').textContent = 'aberta (sempre no topo) ✓';
         syncFloatUI();
         return;
-      } catch (err) {
-        console.warn('Document PiP falhou, tentando Video PiP:', err);
-      }
+      } catch (_) {}
     }
-
-    // 2) Fallback universal: Canvas -> Vídeo Picture-in-Picture (Firefox / file://)
     try {
       drawPipCanvas();
       if (!pipVideo.srcObject) pipVideo.srcObject = pipCanvas.captureStream(5);
       await pipVideo.play();
       await pipVideo.requestPictureInPicture();
       canvasPipActive = true;
-      $('floatState').textContent = 'aberta (Modo Vídeo PiP) ✓';
-      pipVideo.onleavepictureinpicture = () => {
-        canvasPipActive = false;
-        $('floatState').textContent = 'fechada';
-      };
-    } catch (err) {
-      alert('Seu navegador bloqueou a janela flutuante ou você abriu como arquivo local sem HTTPS/localhost. Dica: use Chrome ou Edge, ou ative a opção "Falar resultado (Voz)" para ouvir em segundo plano!');
+      $('floatState').textContent = 'aberta (Vídeo PiP) ✓';
+      pipVideo.onleavepictureinpicture = () => { canvasPipActive = false; $('floatState').textContent = 'fechada'; };
+    } catch (_) {
+      alert('Para abrir a Mini-Janela Flutuante por cima do Roblox, use o Chrome ou Edge acessando via GitHub Pages (https://) ou localhost.');
     }
   }
 
@@ -719,8 +948,7 @@
       d.getElementById('pMon').textContent = monitoring ? '🟢 Monitorando...' : '⏸️ Pausado';
       d.getElementById('pMute').textContent = muted ? '🔇 Mutado' : '🔊 Som';
       [1, 2].forEach(idx => {
-        const b = slotState[idx].current;
-        const box = d.getElementById('pb' + idx);
+        const b = slotState[idx].current, box = d.getElementById('pb' + idx);
         if (!b) {
           box.className = 'box';
           d.getElementById('pv' + idx).textContent = 'Aguardando...';
@@ -739,8 +967,7 @@
   }
 
   function drawPipCanvas() {
-    pipCtx.fillStyle = '#0b0f19';
-    pipCtx.fillRect(0, 0, pipCanvas.width, pipCanvas.height);
+    pipCtx.fillStyle = '#0b0f19'; pipCtx.fillRect(0, 0, pipCanvas.width, pipCanvas.height);
     [1, 2].forEach(idx => {
       const x = idx === 1 ? 12 : 246, w = 222, y = 14, h = 202;
       const b = slotState[idx].current;
@@ -764,7 +991,7 @@
     });
   }
 
-  /* ==================== 11. GUIA & TESTE MANUAL ==================== */
+  /* ==================== 12. GUIA, TESTE MANUAL & AUTO-TESTE DE IMAGEM ==================== */
   function renderTable() {
     const q = norm($('filter').value), vf = $('filterVerdict').value;
     const tbody = $('blTable').querySelector('tbody'); tbody.innerHTML = '';
@@ -782,10 +1009,7 @@
       const tdD = document.createElement('td'); tdD.className = 'd-' + v;
       tdD.textContent = v === 'lock' ? 'TRAVAR' : v === 'maybe' ? 'Situacional' : 'Girar';
       tr.appendChild(tdD);
-      tr.onclick = () => {
-        $('raw1').textContent = `[Guia] ${b.name}`; $('sim1').textContent = '100%';
-        applySlotResult(1, b, { announce: false, playAudio: true });
-      };
+      tr.onclick = () => { $('raw1').textContent = `[Guia] ${b.name}`; $('sim1').textContent = '100%'; applySlotResult(1, b, { announce: false, playAudio: true }); };
       frag.appendChild(tr);
     }
     tbody.appendChild(frag);
@@ -800,9 +1024,7 @@
     if (!res) {
       $('sim' + slotIdx).textContent = '0%';
       $('card' + slotIdx).className = 'card status neutral';
-      $('pin' + slotIdx).hidden = true;
-      $('pill' + slotIdx).hidden = true;
-      $('metrics' + slotIdx).hidden = true;
+      $('pin' + slotIdx).hidden = true; $('pill' + slotIdx).hidden = true; $('metrics' + slotIdx).hidden = true;
       $('title' + slotIdx).textContent = 'NÃO ENCONTRADA';
       $('name' + slotIdx).textContent = val;
       $('role' + slotIdx).textContent = 'Verifique o nome na tabela abaixo.';
@@ -813,7 +1035,20 @@
     applySlotResult(slotIdx, res.b, { announce: true, playAudio: true });
   }
 
-  /* ==================== 12. EVENTOS & INIT ==================== */
+  // Permite testar programaticamente qualquer imagem/captura real do jogo em um Slot
+  window.__testImageOnSlot = async function (imgUrl, slotIdx, cropRect) {
+    const img = new Image();
+    img.src = imgUrl;
+    await img.decode();
+    const sx = cropRect ? cropRect.x : 0;
+    const sy = cropRect ? cropRect.y : 0;
+    const sw = cropRect ? cropRect.w : img.naturalWidth;
+    const sh = cropRect ? cropRect.h : img.naturalHeight;
+    await analyzeSourceForSlot(slotIdx, img, sx, sy, sw, sh, false);
+    return slotState[slotIdx].current ? slotState[slotIdx].current.name : null;
+  };
+
+  /* ==================== 13. EVENTOS & INIT ==================== */
   $('btnSelect').addEventListener('click', selectWindow);
   $('btnToggle').addEventListener('click', () => (monitoring ? stopMonitoring() : startMonitoring()));
   $('btnFloat').addEventListener('click', openFloatingWindow);
@@ -822,9 +1057,7 @@
     playAlert(1, 'lock', true);
     setTimeout(() => { playAlert(2, 'spin', false); muted = w; }, 650);
   });
-  $('btnMute').addEventListener('click', () => {
-    muted = !muted; $('btnMute').textContent = muted ? '🔇 Som mutado' : '🔊 Som ligado'; syncFloatUI();
-  });
+  $('btnMute').addEventListener('click', () => { muted = !muted; $('btnMute').textContent = muted ? '🔇 Som mutado' : '🔊 Som ligado'; syncFloatUI(); });
 
   $('btnArea1').addEventListener('click', () => setToolMode('1'));
   $('btnArea2').addEventListener('click', () => setToolMode('2'));
@@ -833,13 +1066,12 @@
   $('btnZoomOut').addEventListener('click', () => setZoom(zoom - 0.5));
   $('btnZoomReset').addEventListener('click', () => setZoom(1));
 
-  $('btnClear1').addEventListener('click', () => { rois[1] = null; saveROIs(); drawOverlay(); renderPreviewsOnly(); });
-  $('btnClear2').addEventListener('click', () => { rois[2] = null; saveROIs(); drawOverlay(); renderPreviewsOnly(); });
-  $('btnClear').addEventListener('click', () => { rois = { 1: null, 2: null }; saveROIs(); drawOverlay(); renderPreviewsOnly(); });
+  $('btnClear1').addEventListener('click', () => { rois[1] = null; saveROIs(); drawOverlay(); });
+  $('btnClear2').addEventListener('click', () => { rois[2] = null; saveROIs(); drawOverlay(); });
+  $('btnClear').addEventListener('click', () => { rois = { 1: null, 2: null }; saveROIs(); drawOverlay(); });
 
   $('threshold').addEventListener('input', e => { $('thrVal').textContent = e.target.value; renderPreviewsOnly(); });
-  $('invert').addEventListener('change', renderPreviewsOnly);
-  $('colorBoost').addEventListener('change', renderPreviewsOnly);
+  $('autoBg').addEventListener('change', renderPreviewsOnly);
 
   const refreshAll = () => {
     renderTable();
@@ -854,14 +1086,68 @@
 
   $('btnManual1').addEventListener('click', () => runManualTest(1));
   $('btnManual2').addEventListener('click', () => runManualTest(2));
+  [1, 2].forEach(idx => {
+    $('btnImg' + idx).addEventListener('click', () => $('testImg' + idx).click());
+    $('testImg' + idx).addEventListener('change', async e => {
+      const f = e.target.files && e.target.files[0];
+      if (!f) return;
+      try {
+        const bmp = await createImageBitmap(f);
+        await analyzeSourceForSlot(idx, bmp, 0, 0, bmp.width, bmp.height, false);
+        if (bmp.close) bmp.close();
+      } catch (err) { console.error(err); }
+      e.target.value = '';
+    });
+  });
   $('manual').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); runManualTest(1); } });
   $('btnClearHist').addEventListener('click', () => { historyList.length = 0; $('history').innerHTML = '<li class="empty">Nenhuma Bloodline detectada ainda.</li>'; });
 
-  const dl = $('blnames');
-  BLOODLINES.forEach(b => { const o = document.createElement('option'); o.value = b.name; dl.appendChild(o); });
+  // Botões de salvar ícone avulso direto no card quando aparecer um ícone inédito sem texto
+  [1, 2].forEach(idx => {
+    $('btnTeach' + idx).addEventListener('click', () => {
+      const px = slotState[idx].lastUnknownIconPx;
+      const bKey = $('teachSel' + idx).value;
+      const b = BY_NAME_NORM[bKey] || BY_KEY[bKey];
+      if (px && b) {
+        upsertIconSig(b.key, px, true);
+        applySlotResult(idx, b, { announce: true, playAudio: true });
+      }
+    });
+  });
+
+  // Importar / Exportar ícones
+  $('btnImportFolder').addEventListener('click', () => $('folderInput').click());
+  $('folderInput').addEventListener('change', async e => {
+    if (e.target.files && e.target.files.length) await importWikiFiles(e.target.files);
+    e.target.value = '';
+  });
+  $('btnImportJson').addEventListener('click', () => $('jsonInput').click());
+  $('jsonInput').addEventListener('change', async e => {
+    try {
+      const j = JSON.parse(await e.target.files[0].text());
+      if (Array.isArray(j)) { j.forEach(it => upsertIconSig(it.key, it.px, false)); saveIconMem(); alert('Banco de ícones importado!'); }
+    } catch (_) { alert('JSON inválido.'); }
+    e.target.value = '';
+  });
+  $('btnExportJson').addEventListener('click', () => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(iconMem)], { type: 'application/json' }));
+    a.download = 'shindo-icons-db.json';
+    a.click();
+    URL.revokeObjectURL(a.href);
+  });
+
+  // Popula listas de Bloodlines
+  const dl = $('blnames'), s1 = $('teachSel1'), s2 = $('teachSel2');
+  const sortedNames = [...BLOODLINES].sort((a, b) => a.name.localeCompare(b.name));
+  sortedNames.forEach(b => {
+    const o = document.createElement('option'); o.value = b.name; dl.appendChild(o);
+    const o1 = document.createElement('option'); o1.value = b.key; o1.textContent = b.name; s1.appendChild(o1);
+    const o2 = document.createElement('option'); o2.value = b.key; o2.textContent = b.name; s2.appendChild(o2);
+  });
 
   loadROIs();
-  loadVisualMem();
+  loadIconMem();
   renderTable();
   resizeOverlay();
   initOCR();
