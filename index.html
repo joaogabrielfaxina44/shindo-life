@@ -3,90 +3,117 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Shindo Spin Monitor — Guia & Detector Automático</title>
+  <title>Shindo Spin Monitor — 2 Slots + Flutuante</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <header class="topbar">
     <div>
       <h1>🌀 Shindo Spin Monitor</h1>
-      <span class="sub">171 Bloodlines avaliadas (Farm · Bosses · PvP) · 2 Áreas Simultâneas · Resultado Congelado</span>
+      <span class="sub">2 Slots Independentes · Zoom na Captura · Mini-Janela Flutuante por cima do Roblox</span>
     </div>
     <div class="focus-box">
-      <label for="goalMode">🎯 Seu objetivo atual:</label>
+      <label for="goalMode">🎯 Objetivo:</label>
       <select id="goalMode">
-        <option value="overall" selected>Geral (PvE + PvP Equilibrado)</option>
-        <option value="pve">Foco em Farm / Dungeons & Bosses (PvE)</option>
-        <option value="boss">Foco em Derreter Bosses / Bijuu</option>
-        <option value="pvp">Foco em PvP / Arena</option>
+        <option value="overall" selected>Geral (PvE + PvP)</option>
+        <option value="pve">Farm / Dungeons (PvE)</option>
+        <option value="boss">Derreter Bosses / Bijuu</option>
+        <option value="pvp">PvP / Arena</option>
       </select>
     </div>
   </header>
 
   <main class="layout">
-    <!-- ==================== COLUNA ESQUERDA: CAPTURA & 2 ÁREAS ==================== -->
+    <!-- ==================== COLUNA ESQUERDA: CAPTURA, ZOOM & 2 SLOTS ==================== -->
     <section class="col">
       <div class="card">
         <div class="btn-row">
           <button id="btnSelect" class="btn primary">🖥️ Selecionar Janela do Roblox</button>
           <button id="btnToggle" class="btn" disabled>▶️ Iniciar Monitoramento</button>
-          <button id="btnSound" class="btn">🔔 Testar Som</button>
-          <button id="btnMute" class="btn">🔊 Som ligado</button>
+          <button id="btnFloat" class="btn accent" title="Abre uma janelinha que fica por cima do Roblox">🪟 Mini-Janela Flutuante</button>
         </div>
 
-        <div class="btn-row areas">
-          <span class="lbl">Selecionar na tela:</span>
-          <button id="btnArea1" class="btn area a1 active" type="button">🟥 Área 1 (Principal / Slot)</button>
-          <button id="btnArea2" class="btn area a2" type="button">🟨 Área 2 (2º Nome / Banner)</button>
-          <button id="btnClear1" class="btn small" type="button">Limpar 1</button>
-          <button id="btnClear2" class="btn small" type="button">Limpar 2</button>
-          <button id="btnClear" class="btn small" type="button">Limpar Tudo</button>
+        <div class="btn-row">
+          <button id="btnSound" class="btn small">🔔 Testar Sons</button>
+          <button id="btnMute" class="btn small">🔊 Som ligado</button>
+          <label class="chk small-chk" title="Toca um bip grave bem curto quando cair Bloodline fraca para você saber que já leu e pode girar de novo">
+            <input type="checkbox" id="rerollBeep" checked> Bip curto em "Girar"
+          </label>
+          <label class="chk small-chk" title="Fala em voz alta o resultado de cada slot em segundo plano">
+            <input type="checkbox" id="voiceAlert"> 🗣️ Falar resultado (Voz)
+          </label>
         </div>
 
-        <div class="video-wrap">
-          <video id="video" autoplay muted playsinline></video>
-          <canvas id="overlay"></canvas>
+        <!-- BARRA DE SELEÇÃO DE ÁREA E ZOOM -->
+        <div class="toolbar">
+          <div class="btn-group">
+            <button id="btnArea1" class="btn area a1 active" type="button">🟥 Slot 1 (Esq.)</button>
+            <button id="btnArea2" class="btn area a2" type="button">🟨 Slot 2 (Dir.)</button>
+            <button id="btnPanMode" class="btn area pan" type="button" title="Arraste a imagem ampliada sem apagar as caixas">✋ Mover</button>
+          </div>
+          <div class="btn-group">
+            <button id="btnZoomOut" class="btn small" type="button" title="Diminuir zoom">➖</button>
+            <span class="zoom-badge" id="zoomVal">100%</span>
+            <button id="btnZoomIn" class="btn small" type="button" title="Aumentar zoom para enxergar melhor">➕</button>
+            <button id="btnZoomReset" class="btn small" type="button">1:1</button>
+          </div>
+          <div class="btn-group">
+            <button id="btnClear1" class="btn small" type="button">Limpar 1</button>
+            <button id="btnClear2" class="btn small" type="button">Limpar 2</button>
+            <button id="btnClear" class="btn small" type="button">Limpar Tudo</button>
+          </div>
+        </div>
+
+        <!-- ÁREA DO VÍDEO COM ZOOM + OVERLAY -->
+        <div class="video-viewport" id="videoViewport">
+          <div class="video-stage" id="videoStage">
+            <video id="video" autoplay muted playsinline></video>
+            <canvas id="overlay"></canvas>
+          </div>
           <div class="placeholder" id="placeholder">
             <div>
               <strong>Nenhuma janela capturada</strong><br>
-              Clique em <b>"Selecionar Janela do Roblox"</b> acima e escolha a janela ou tela do jogo.
+              Clique em <b>"Selecionar Janela do Roblox"</b>, dê zoom se precisar (<b>➕</b>) e marque os 2 banners:<br>
+              🟥 <b>Slot 1</b> no banner esquerdo · 🟨 <b>Slot 2</b> no banner direito.
             </div>
           </div>
         </div>
+
         <p class="hint">
-          💡 <b>Como usar as 2 áreas:</b> Clique em <b>Área 1</b> e arraste sobre o 1º lugar onde aparece a Kekkei Genkai; depois clique em <b>Área 2</b> e arraste sobre o 2º lugar. Mesmo que o nome suma rápido e apareça "Girar novamente", o monitor <b>congela a última Bloodline lida</b> no painel!
+          💡 Use <b>➕ / ➖</b> (ou Ctrl + Roda do Mouse) para dar zoom e <b>✋ Mover</b> (ou botão do meio do mouse) para arrastar a tela ampliada. Depois clique em <b>🪟 Mini-Janela Flutuante</b> para acompanhar a resposta por cima do Roblox!
         </p>
       </div>
 
+      <!-- PRÉVIA DOS 2 SLOTS -->
       <div class="card">
-        <h3>🔍 Prévia em Tempo Real (O que o leitor está vendo)</h3>
+        <h3>🔍 Prévia do Leitor (Cada Slot Separado)</h3>
         <div class="previews">
           <figure>
-            <canvas id="prev1" width="220" height="70"></canvas>
-            <figcaption>🟥 Área 1 processada</figcaption>
+            <canvas id="prev1" width="220" height="72"></canvas>
+            <figcaption>🟥 Slot 1 processado</figcaption>
           </figure>
           <figure>
-            <canvas id="prev2" width="220" height="70"></canvas>
-            <figcaption>🟨 Área 2 processada</figcaption>
+            <canvas id="prev2" width="220" height="72"></canvas>
+            <figcaption>🟨 Slot 2 processado</figcaption>
           </figure>
         </div>
 
         <div class="controls">
-          <label class="chk" title="Texto claro/colorido do Roblox vira preto no fundo branco para leitura nítida">
+          <label class="chk">
             <input type="checkbox" id="invert" checked> Inverter Cores
           </label>
-          <label class="chk" title="Destaca nomes coloridos (vermelho, roxo, azul, dourado) além de branco">
+          <label class="chk" title="Preserva letras coloridas (vermelho, roxo, azul, dourado)">
             <input type="checkbox" id="colorBoost" checked> Realçar Texto Colorido
           </label>
           <label class="rng">
-            Contraste / Limiar: <b id="thrVal">135</b>
+            Contraste: <b id="thrVal">135</b>
             <input type="range" id="threshold" min="40" max="230" value="135">
           </label>
           <label class="rng">
-            Velocidade:
+            Intervalo:
             <select id="interval">
-              <option value="250">0.25s (Ultra rápido)</option>
-              <option value="400" selected>0.4s (Recomendado)</option>
+              <option value="250">0.25s</option>
+              <option value="400" selected>0.4s</option>
               <option value="700">0.7s</option>
               <option value="1100">1.1s</option>
             </select>
@@ -99,62 +126,91 @@
       </div>
     </section>
 
-    <!-- ==================== COLUNA DIREITA: DECISÃO & CATÁLOGO ==================== -->
+    <!-- ==================== COLUNA DIREITA: 2 RESPOSTAS INDEPENDENTES ==================== -->
     <section class="col">
-      <!-- CARD GIGANTE DE DECISÃO -->
-      <div class="card status neutral" id="statusCard">
-        <div class="pin-badge" id="pinBadge" hidden>📌 Resultado travado na tela (ignora "girar novamente")</div>
-        <div class="status-title" id="statusTitle">AGUARDANDO CAPTURA...</div>
-        <div class="status-name" id="statusName">—</div>
-        <div class="score-pill" id="statusScorePill" hidden>Nota 0.0 / 10</div>
-        <div class="status-role" id="statusRole">Selecione a janela do jogo ou use o Teste Manual abaixo.</div>
-        <div class="metrics-grid" id="metricsGrid" hidden>
-          <div class="metric"><span>🌾 Farm / PvE</span><strong id="mFarm">-</strong></div>
-          <div class="metric"><span>👹 Bosses</span><strong id="mBoss">-</strong></div>
-          <div class="metric"><span>⚔️ PvP</span><strong id="mPvp">-</strong></div>
-          <div class="metric"><span>🎲 Raridade</span><strong id="mRarity">-</strong></div>
+      <div class="slots-grid">
+        <!-- SLOT 1 -->
+        <div class="card status neutral" id="card1">
+          <div class="slot-head">
+            <span class="slot-tag s1">🟥 SLOT 1 (ESQUERDA)</span>
+            <span class="pin-badge" id="pin1" hidden>📌 Travado</span>
+          </div>
+          <div class="status-title" id="title1">AGUARDANDO...</div>
+          <div class="status-name" id="name1">—</div>
+          <div class="score-pill" id="pill1" hidden>0.0 / 10</div>
+          <div class="status-role" id="role1">Selecione a Área 1 no banner esquerdo.</div>
+          <div class="metrics-grid" id="metrics1" hidden>
+            <div class="metric"><span>🌾 Farm</span><strong id="farm1">-</strong></div>
+            <div class="metric"><span>👹 Boss</span><strong id="boss1">-</strong></div>
+            <div class="metric"><span>⚔️ PvP</span><strong id="pvp1">-</strong></div>
+            <div class="metric"><span>🎲 Raro</span><strong id="rar1">-</strong></div>
+          </div>
+          <div class="status-note" id="note1"></div>
+          <div class="slot-diag">
+            <span>OCR: <code id="raw1">—</code></span>
+            <span>Match: <b id="sim1">—</b> · <span id="state1">parado</span></span>
+          </div>
         </div>
-        <div class="status-note" id="statusNote"></div>
-      </div>
 
-      <!-- DIAGNÓSTICO AO VIVO -->
-      <div class="card">
-        <div class="ocr-info">
-          <div><span class="lbl">Leitura bruta (Área 1 | Área 2):</span> <code id="rawText">—</code></div>
-          <div class="ocr-meta">
-            <span><span class="lbl">Confiança do Match:</span> <b id="similarity">—</b></span>
-            <span><span class="lbl">Motor Leitor:</span> <b id="ocrState">iniciando...</b></span>
-            <span><span class="lbl">Memória Visual:</span> <b id="memCount">0 ícones</b></span>
+        <!-- SLOT 2 -->
+        <div class="card status neutral" id="card2">
+          <div class="slot-head">
+            <span class="slot-tag s2">🟨 SLOT 2 (DIREITA)</span>
+            <span class="pin-badge" id="pin2" hidden>📌 Travado</span>
+          </div>
+          <div class="status-title" id="title2">AGUARDANDO...</div>
+          <div class="status-name" id="name2">—</div>
+          <div class="score-pill" id="pill2" hidden>0.0 / 10</div>
+          <div class="status-role" id="role2">Selecione a Área 2 no banner direito.</div>
+          <div class="metrics-grid" id="metrics2" hidden>
+            <div class="metric"><span>🌾 Farm</span><strong id="farm2">-</strong></div>
+            <div class="metric"><span>👹 Boss</span><strong id="boss2">-</strong></div>
+            <div class="metric"><span>⚔️ PvP</span><strong id="pvp2">-</strong></div>
+            <div class="metric"><span>🎲 Raro</span><strong id="rar2">-</strong></div>
+          </div>
+          <div class="status-note" id="note2"></div>
+          <div class="slot-diag">
+            <span>OCR: <code id="raw2">—</code></span>
+            <span>Match: <b id="sim2">—</b> · <span id="state2">parado</span></span>
           </div>
         </div>
       </div>
 
-      <!-- TESTE MANUAL -->
+      <!-- STATUS GERAL DO MOTOR + TESTE MANUAL -->
+      <div class="card compact-bar">
+        <div class="ocr-meta">
+          <span><span class="lbl">Motor OCR:</span> <b id="ocrState">iniciando...</b></span>
+          <span><span class="lbl">Memória Visual:</span> <b id="memCount">0 salvas</b></span>
+          <span><span class="lbl">Flutuante:</span> <b id="floatState">fechada</b></span>
+        </div>
+      </div>
+
       <div class="card">
-        <label class="lbl" for="manual">🧪 <b>Testar Bloodline manualmente</b> (digite qualquer nome ou escolha na lista)</label>
+        <label class="lbl" for="manual">🧪 <b>Testar Bloodline manualmente</b></label>
         <div class="manual">
-          <input id="manual" type="text" list="blnames" placeholder="Ex: Shado, Code-Gaiden, Apollo-Sand, Mud..." autocomplete="off">
+          <input id="manual" type="text" list="blnames" placeholder="Ex: Shado, Apollo-Sand, Minakaze, Mud..." autocomplete="off">
           <datalist id="blnames"></datalist>
-          <button id="btnManual" class="btn primary" type="button">Testar Agora</button>
+          <button id="btnManual1" class="btn primary" type="button">Testar Slot 1</button>
+          <button id="btnManual2" class="btn" type="button">Testar Slot 2</button>
         </div>
       </div>
 
       <!-- HISTÓRICO -->
       <div class="card">
         <div class="card-head">
-          <h3>🕒 Histórico Recente de Giros</h3>
+          <h3>🕒 Histórico Recente</h3>
           <button id="btnClearHist" class="btn small" type="button">Limpar</button>
         </div>
         <ul id="history" class="history"><li class="empty">Nenhuma Bloodline detectada ainda.</li></ul>
       </div>
 
-      <!-- TABELA COMPLETA DAS 171 BLOODLINES -->
+      <!-- GUIA DAS 171 BLOODLINES -->
       <div class="card">
         <div class="card-head">
-          <h3>📖 Guia Completo das 171 Bloodlines <small class="lbl">(clique em qualquer uma para testar)</small></h3>
+          <h3>📖 Guia Completo das 171 Bloodlines <small class="lbl">(clique para testar no Slot 1)</small></h3>
         </div>
         <div class="filter-row">
-          <input id="filter" type="text" placeholder="Buscar nome ou função (ex: Boss, PvP, Shindai, Sand)..." class="filter">
+          <input id="filter" type="text" placeholder="Buscar nome ou função (ex: Boss, PvP, Shindai)..." class="filter">
           <select id="filterVerdict">
             <option value="all">Todas (171)</option>
             <option value="lock">✅ Só as que devo TRAVAR</option>
@@ -181,6 +237,9 @@
       </div>
     </section>
   </main>
+
+  <!-- Vídeo oculto usado no fallback de Picture-in-Picture (Firefox / file://) -->
+  <video id="pipVideo" muted playsinline style="position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;"></video>
 
   <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
   <script src="data.js"></script>
