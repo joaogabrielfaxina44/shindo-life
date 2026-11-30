@@ -1,23 +1,41 @@
 /* ============================================================================
- * Shindo Spin Monitor — v5 (Extrator de Ícone do Pergaminho + OCR PT/EN + 2 Slots)
+ * Shindo Spin Monitor — v6
+ * - Nomes traduzidos para Português (como aparecem no Roblox em PT-BR)
+ * - Prioridade total ao TEXTO AO VIVO na tela + destravamento imediato ao mudar ícone
+ * - Comparação de ícone pelo NÚCLEO INTERNO + COR (nunca confunde Gelo com Ferver/Calor)
  * ============================================================================ */
 (function () {
   'use strict';
 
-  /* ==================== 1. PREPARAÇÃO DO BANCO + PORTUGUÊS ==================== */
+  /* ==================== 1. PREPARAÇÃO DO BANCO EM PORTUGUÊS ==================== */
   const norm = s => String(s || '')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .replace(/[^a-z0-9]/g, '');
 
-  const ptMap = typeof PT_ALIASES !== 'undefined' ? PT_ALIASES : {};
+  const ptNamesMap = typeof PT_NAMES !== 'undefined' ? PT_NAMES : {};
+  const ptAliasesMap = typeof PT_ALIASES !== 'undefined' ? PT_ALIASES : {};
+
   const BLOODLINES = (typeof RAW_BLOODLINES !== 'undefined' ? RAW_BLOODLINES : []).map(row => {
     const [name, category, rarity, score, farm, boss, pvp, bestFor, note, aliases = []] = row;
     const key = norm(name);
-    const extraPt = ptMap[name] || [];
-    const keys = Array.from(new Set([key, ...aliases.map(norm), ...extraPt.map(norm)].filter(Boolean)));
-    return { name, key, keys, category, rarity, score, farm, boss, pvp, bestFor, note };
+    const ptName = ptNamesMap[name] || name;
+    const displayName = ptNamesMap[name] && !ptName.includes(name)
+      ? `${ptName} (${name})`
+      : ptName;
+
+    // Extrai todas as formas em português e inglês para busca e leitura OCR
+    const ptParts = ptName.split(/[\/()]+/).map(s => s.trim()).filter(Boolean);
+    const extraPt = ptAliasesMap[name] || [];
+    const keys = Array.from(new Set([
+      key,
+      ...ptParts.map(norm),
+      ...aliases.map(norm),
+      ...extraPt.map(norm)
+    ].filter(k => k.length >= 2)));
+
+    return { name, ptName, displayName, key, keys, category, rarity, score, farm, boss, pvp, bestFor, note };
   });
 
   const BY_KEY = {};
@@ -27,7 +45,7 @@
     b.keys.forEach(k => { if (!BY_KEY[k]) BY_KEY[k] = b; });
   });
 
-  // Frases fixas da UI do Roblox (em Português e Inglês) removidas ANTES da busca
+  // Frases fixas da UI do Roblox (PT-BR e EN) removidas ANTES da busca
   const UI_PHRASES_REGEX = [
     /espa[cço0]*\s*de\s*linha\s*de\s*sangue\s*#?\s*\d*/gi,
     /linha\s*de\s*sangue\s*#?\s*\d*/gi,
@@ -35,12 +53,13 @@
     /clique\s*aqui\s*para\s*girar/gi,
     /click\s*here\s*to\s*spin/gi,
     /click\s*to\s*spin/gi,
-    /girar\s*novamente/gi
+    /girar\s*novamente/gi,
+    /\b1\s*\/\s*\d+\b/g
   ];
 
   const IGNORE_WORDS = new Set([
     'click', 'here', 'to', 'spin', 'spins', 'spinning', 'girar', 'novamente', 'again',
-    'espaco', 'linha', 'de', 'do', 'da', 'no', 'na', 'para', 'clique', 'aqui', 'rodar',
+    'espaco', 'linha', 'de', 'do', 'da', 'dos', 'das', 'no', 'na', 'para', 'clique', 'aqui', 'rodar',
     'slot', 'slot1', 'slot2', 'slot3', 'slot4', 'bloodline', 'bloodlines',
     'kekkei', 'genkai', 'element', 'elements', 'elemento', 'edit', 'editar',
     'back', 'voltar', 'menu', 'bag', 'bolsa', 'rarity', 'raridade', 'full',
@@ -68,7 +87,7 @@
     return m ? 1 - levenshtein(a, b) / m : 0;
   };
 
-  const minThresholdForKey = k => (k.length <= 4 ? 0.86 : k.length === 5 ? 0.80 : 0.76);
+  const minThresholdForKey = k => (k.length <= 3 ? 1.0 : k.length === 4 ? 0.85 : k.length === 5 ? 0.80 : 0.75);
 
   function cleanUIText(rawText) {
     let cleaned = String(rawText || '');
@@ -76,9 +95,9 @@
     return cleaned;
   }
 
-  function extractCandidates(rawText) {
+  function extractMeaningfulWords(rawText) {
     const cleaned = cleanUIText(rawText);
-    const cands = new Set();
+    const lines = [];
     for (const seg of cleaned.split(/[\r\n|]+/)) {
       const words = seg
         .replace(/[^a-zA-ZÀ-ÿ0-9\s-]/g, ' ')
@@ -88,7 +107,15 @@
           const nw = norm(w);
           return nw.length >= 2 && !/^\d+$/.test(nw) && !IGNORE_WORDS.has(nw);
         });
-      if (!words.length) continue;
+      if (words.length) lines.push(words);
+    }
+    return lines;
+  }
+
+  function extractCandidates(rawText) {
+    const wordLines = extractMeaningfulWords(rawText);
+    const cands = new Set();
+    for (const words of wordLines) {
       if (words.length <= 4) cands.add(norm(words.join('')));
       for (let i = 0; i < words.length; i++) {
         cands.add(norm(words[i]));
@@ -96,7 +123,7 @@
         if (words[i + 1] && words[i + 2]) cands.add(norm(words[i] + words[i + 1] + words[i + 2]));
       }
     }
-    return Array.from(cands).filter(c => c.length >= 3);
+    return Array.from(cands).filter(c => c.length >= 2);
   }
 
   function matchBloodlineText(rawText, isManual) {
@@ -124,6 +151,7 @@
         if (!best || 1 > best.score || cand.length > best.matchedLen) best = { b, score: 1, matchedLen: cand.length };
         continue;
       }
+      if (cand.length < 3) continue;
       for (const b of BLOODLINES) {
         for (const k of b.keys) {
           if (Math.abs(cand.length - k.length) > 3) continue;
@@ -160,7 +188,7 @@
     return 'spin';
   }
 
-  /* ==================== 4. ÁUDIO & VOZ ==================== */
+  /* ==================== 4. ÁUDIO & VOZ EM PORTUGUÊS ==================== */
   let audioCtx = null, muted = false;
 
   function ensureAudio() {
@@ -209,14 +237,13 @@
     try {
       window.speechSynthesis.cancel();
       const acao = verdict === 'lock' ? 'Travar!' : verdict === 'maybe' ? 'Razoável' : 'Girar de novo';
-      const u = new SpeechSynthesisUtterance(`Slot ${slotIdx}: ${b.name}. ${acao}`);
+      const u = new SpeechSynthesisUtterance(`Slot ${slotIdx}: ${b.ptName}. ${acao}`);
       u.lang = 'pt-BR'; u.rate = 1.18;
       window.speechSynthesis.speak(u);
     } catch (_) {}
   }
 
-  /* ==================== 5. EXTRATOR AUTOMÁTICO DE ÍCONE DO PERGAMINHO ==================== */
-  // Cor bege padrão do pergaminho do Shindo Life (calibrada na captura real)
+  /* ==================== 5. EXTRATOR DO NÚCLEO DO ÍCONE (SEM CANTOS/BORDA) ==================== */
   const PARCHMENT_RGB = [221, 207, 146];
   const scanCanvas = document.createElement('canvas');
   const scanCtx = scanCanvas.getContext('2d', { willReadFrequently: true });
@@ -239,10 +266,24 @@
     return da > 0 && db > 0 ? num / Math.sqrt(da * db) : 0;
   }
 
+  function meanAbsDiff(a, b) {
+    if (!a || !b || a.length !== b.length) return 999;
+    let sum = 0;
+    for (let i = 0; i < a.length; i++) sum += Math.abs(a[i] - b[i]);
+    return sum / a.length;
+  }
+
+  /** Verifica se dois núcleos de ícone são realmente a MESMA Bloodline (forma + cor!) */
+  function isSameIconCore(pxA, pxB) {
+    if (!pxA || !pxB) return false;
+    const corr = ncc(pxA, pxB);
+    const mad = meanAbsDiff(pxA, pxB);
+    return corr >= 0.90 && mad <= 20;
+  }
+
   /**
-   * Localiza automaticamente o ícone quadrado (~1:1) dentro do pergaminho do Shindo Life,
-   * ignorando o título "Espaço de Linha de Sangue #1/#2" e o fundo bege.
-   * Retorna { px: number[768], bboxInROI: {x,y,w,h} | null } ou null.
+   * Localiza o ícone quadrado (~1:1) no pergaminho e extrai apenas o NÚCLEO INTERNO (16% inset),
+   * eliminando cantos bege e a borda octogonal preta comum a todos os elementos!
    */
   function extractIconFromSource(source, sx, sy, sw, sh, iconPreviewEl) {
     const scale = Math.min(1, 320 / Math.max(sw, sh, 1));
@@ -250,13 +291,12 @@
     const ch = Math.max(16, Math.round(sh * scale));
     scanCanvas.width = cw;
     scanCanvas.height = ch;
-    // Preenche com bege caso a fonte seja um PNG transparente importado da Wiki
     scanCtx.fillStyle = `rgb(${PARCHMENT_RGB[0]},${PARCHMENT_RGB[1]},${PARCHMENT_RGB[2]})`;
     scanCtx.fillRect(0, 0, cw, ch);
     scanCtx.drawImage(source, sx, sy, sw, sh, 0, 0, cw, ch);
 
     const data = scanCtx.getImageData(0, 0, cw, ch).data;
-    const mx = Math.floor(cw * 0.04); // ignora borda lateral de madeira do pergaminho
+    const mx = Math.floor(cw * 0.04);
     const minRowHits = Math.max(4, Math.round(cw * 0.04));
 
     const bands = [];
@@ -281,7 +321,6 @@
       const bh = y1 - y0 + 1;
       if (bh < Math.max(12, ch * 0.10)) continue;
 
-      // Conta colunas ativas nessa faixa para isolar o bloco horizontal principal
       let bestRun = null, runStart = -1;
       for (let x = mx; x < cw - mx; x++) {
         let colHits = 0;
@@ -304,7 +343,6 @@
       if (!bestRun) continue;
 
       const aspect = bestRun.w / bh;
-      // O título "Espaço de Linha de Sangue" tem aspect ~ 6..9; o ícone tem aspect ~ 0.72..1.38!
       if (aspect >= 0.68 && aspect <= 1.42 && bestRun.w >= 12) {
         const area = bestRun.w * bh;
         if (!bestBox || area > bestBox.area) {
@@ -325,11 +363,17 @@
 
     if (!bestBox) return null;
 
+    // Recorta 16% para dentro em cada lado: pega apenas o núcleo colorido + símbolo interno!
+    const inX = bestBox.x + bestBox.w * 0.16;
+    const inY = bestBox.y + bestBox.h * 0.16;
+    const inW = Math.max(4, bestBox.w * 0.68);
+    const inH = Math.max(4, bestBox.h * 0.68);
+
     icon16Ctx.fillStyle = `rgb(${PARCHMENT_RGB[0]},${PARCHMENT_RGB[1]},${PARCHMENT_RGB[2]})`;
     icon16Ctx.fillRect(0, 0, 16, 16);
     icon16Ctx.imageSmoothingEnabled = true;
     icon16Ctx.imageSmoothingQuality = 'high';
-    icon16Ctx.drawImage(scanCanvas, bestBox.x, bestBox.y, bestBox.w, bestBox.h, 0, 0, 16, 16);
+    icon16Ctx.drawImage(scanCanvas, inX, inY, inW, inH, 0, 0, 16, 16);
     const id = icon16Ctx.getImageData(0, 0, 16, 16).data;
     const px = new Array(16 * 16 * 3);
     let k = 0;
@@ -341,9 +385,9 @@
     };
   }
 
-  /* ==================== 6. BANCO DE ÍCONES + IMPORTADOR DA WIKI ==================== */
-  const LS_ROIS = 'shindoSpin_rois_v5', LS_ICONS = 'shindoSpin_icons_v5';
-  let iconMem = []; // [{ key, px }]
+  /* ==================== 6. BANCO DE ÍCONES (NÚCLEO INTERNO) ==================== */
+  const LS_ROIS = 'shindoSpin_rois_v5', LS_ICONS = 'shindoSpin_icons_v6';
+  let iconMem = [];
 
   function loadIconMem() {
     iconMem = [];
@@ -372,7 +416,7 @@
   function upsertIconSig(bKey, px, persist = true) {
     if (!bKey || !Array.isArray(px) || px.length !== 768) return;
     for (const item of iconMem) {
-      if (ncc(item.px, px) >= 0.965) {
+      if (ncc(item.px, px) >= 0.96 && meanAbsDiff(item.px, px) <= 12) {
         item.key = bKey;
         if (persist) saveIconMem();
         return;
@@ -386,38 +430,34 @@
     if (!px) return null;
     let best = null;
     for (const item of iconMem) {
-      const s = ncc(px, item.px);
-      if (s >= 0.87 && (!best || s > best.score)) {
-        const b = BY_NAME_NORM[item.key] || BY_KEY[item.key];
-        if (b) best = { b, score: s };
+      const corr = ncc(px, item.px);
+      const mad = meanAbsDiff(px, item.px);
+      // Exige TANTO formato parecido (corr >= 0.90) QUANTO cor fiel (mad <= 20)!
+      // Impede 100% que Gelo (azul) dê match em Ferver/Calor (laranja/vermelho)!
+      if (corr >= 0.90 && mad <= 20) {
+        const combinedScore = corr - (mad / 400);
+        if (!best || combinedScore > best.rank) {
+          const b = BY_NAME_NORM[item.key] || BY_KEY[item.key];
+          if (b) best = { b, score: corr, rank: combinedScore };
+        }
       }
     }
     return best;
   }
 
-  /** Importa todos os arquivos de ícone de uma pasta salva da Wiki (Ctrl+S) */
   async function importWikiFiles(fileList) {
     const rawMap = typeof WIKI_ICON_MAP !== 'undefined' ? WIKI_ICON_MAP : {};
     const fileLookup = {};
     Object.entries(rawMap).forEach(([fname, bName]) => {
-      const base = norm(fname.replace(/\.[a-z0-9]+$/i, ''));
-      fileLookup[base] = norm(bName);
+      fileLookup[norm(fname.replace(/\.[a-z0-9]+$/i, ''))] = norm(bName);
     });
-    // Também aceita arquivos cujo nome seja diretamente o nome da Bloodline
     BLOODLINES.forEach(b => { fileLookup[b.key] = b.key; });
 
     let imported = 0;
     for (const file of Array.from(fileList)) {
       if (!/\.(png|webp|jpg|jpeg|gif)$/i.test(file.name) && !file.type.startsWith('image/')) continue;
-      // Remove sufixos como "Jokei2.png", "scale-to-width-down", "(1)"
       const cleanBase = norm(file.name.replace(/\.[a-z0-9]+$/i, '').replace(/\(\d+\)$/, ''));
-      let bKey = fileLookup[cleanBase];
-      if (!bKey) {
-        // Procura prefixo correspondente no mapa da Wiki
-        for (const [k, val] of Object.entries(fileLookup)) {
-          if (k.length >= 4 && cleanBase === k) { bKey = val; break; }
-        }
-      }
+      const bKey = fileLookup[cleanBase];
       if (!bKey) continue;
 
       try {
@@ -427,10 +467,10 @@
           upsertIconSig(bKey, extracted.px, false);
           imported++;
         } else {
-          // Fallback direto 16x16 sobre fundo bege se o ícone ocupar 100% do quadro
+          const ix = bmp.width * 0.16, iy = bmp.height * 0.16, iw = bmp.width * 0.68, ih = bmp.height * 0.68;
           icon16Ctx.fillStyle = `rgb(${PARCHMENT_RGB[0]},${PARCHMENT_RGB[1]},${PARCHMENT_RGB[2]})`;
           icon16Ctx.fillRect(0, 0, 16, 16);
-          icon16Ctx.drawImage(bmp, 0, 0, 16, 16);
+          icon16Ctx.drawImage(bmp, ix, iy, iw, ih, 0, 0, 16, 16);
           const d = icon16Ctx.getImageData(0, 0, 16, 16).data, px = [];
           for (let i = 0; i < d.length; i += 4) px.push(d[i], d[i + 1], d[i + 2]);
           upsertIconSig(bKey, px, false);
@@ -441,8 +481,8 @@
     }
     saveIconMem();
     alert(imported > 0
-      ? `Sucesso! ${imported} imagens de Bloodlines foram importadas e salvas no navegador.`
-      : 'Nenhum ícone da Wiki reconhecido nessa pasta. Certifique-se de salvar a página "Bloodline" da Wiki (Ctrl+S -> Página Completa) e selecionar a pasta "_files".');
+      ? `Sucesso! ${imported} ícones importados e calibrados.`
+      : 'Nenhum ícone da Wiki encontrado nessa pasta.');
   }
 
   /* ==================== 7. CAPTURA, ZOOM & COORDENADAS ==================== */
@@ -455,8 +495,8 @@
   let rois = { 1: null, 2: null };
 
   const slotState = {
-    1: { current: null, pinned: false, lastKey: null, sawTransition: true, prevSig: null, lastUnknownIconPx: null },
-    2: { current: null, pinned: false, lastKey: null, sawTransition: true, prevSig: null, lastUnknownIconPx: null }
+    1: { current: null, currentIconPx: null, pinned: false, lastKey: null, sawTransition: true, prevSig: null, lastUnknownIconPx: null },
+    2: { current: null, currentIconPx: null, pinned: false, lastKey: null, sawTransition: true, prevSig: null, lastUnknownIconPx: null }
   };
 
   const workCanvases = { 1: document.createElement('canvas'), 2: document.createElement('canvas') };
@@ -613,10 +653,6 @@
     return px;
   }
 
-  /**
-   * Pré-processa a imagem para o OCR removendo automaticamente o fundo bege/branco do pergaminho
-   * (ou fundo escuro) e mascarando o ícone quadrado para não gerar letras falsas!
-   */
   function preprocessOCRFromSource(source, sx, sy, sw, sh, iconBBoxNorm, ocrPrevEl, workCanvas) {
     const pad = 14;
     const rw = Math.min(1200, Math.max(40, Math.round(sw * 2.2)));
@@ -631,7 +667,6 @@
     ctx.drawImage(source, sx, sy, sw, sh, pad, pad, rw, rh);
 
     const img = ctx.getImageData(pad, pad, rw, rh), d = img.data;
-    // Estima cor mediana do fundo amostrado nas bordas internas
     const rs = [], gs = [], bs = [];
     const stepX = Math.max(1, Math.floor(rw / 16)), stepY = Math.max(1, Math.floor(rh / 16));
     for (let y = 2; y < rh - 2; y += stepY) {
@@ -652,7 +687,6 @@
       const r = d[i], g = d[i + 1], b = d[i + 2];
       let isInk = false;
       if (autoBg) {
-        // Se o fundo é claro/pergaminho (bgLum > 125), ignora faixa branca decorativa e pega qualquer letra escura ou colorida!
         const isWhiteBrush = bgLum > 125 && r >= 228 && g >= 224 && b >= 208;
         const dist = Math.hypot(r - bgR, g - bgG, b - bgB);
         isInk = !isWhiteBrush && dist >= sens;
@@ -660,19 +694,19 @@
         const lum = 0.299 * r + 0.587 * g + 0.114 * b;
         isInk = bgLum > 125 ? lum < (255 - sens) : lum > sens;
       }
-      const v = isInk ? 0 : 255; // Tinta preta (0) em papel branco (255)
+      const v = isInk ? 0 : 255;
       d[i] = d[i + 1] = d[i + 2] = v; d[i + 3] = 255;
     }
     ctx.putImageData(img, pad, pad);
 
-    // Apaga a região do ícone quadrado para o OCR focar 100% nas letras!
-    if (iconBBoxNorm) {
+    // Só apaga o quadrado do ícone se ele for nitidamente um ícone compacto (< 55% da altura), preservando 100% do texto!
+    if (iconBBoxNorm && iconBBoxNorm.h < 0.55 && iconBBoxNorm.w < 0.65) {
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(
-        pad + iconBBoxNorm.x * rw - 3,
-        pad + iconBBoxNorm.y * rh - 3,
-        iconBBoxNorm.w * rw + 6,
-        iconBBoxNorm.h * rh + 6
+        pad + iconBBoxNorm.x * rw - 2,
+        pad + iconBBoxNorm.y * rh - 2,
+        iconBBoxNorm.w * rw + 4,
+        iconBBoxNorm.h * rh + 4
       );
     }
 
@@ -699,7 +733,7 @@
     });
   }
 
-  /* ==================== 9. CICLO DE ANÁLISE (ÍCONE + OCR POR SLOT) ==================== */
+  /* ==================== 9. CICLO DE ANÁLISE (TEXTO AO VIVO PRIMEIRO + DESTRAVAMENTO) ==================== */
   async function initOCR() {
     if (typeof Tesseract === 'undefined') { $('ocrState').textContent = 'offline'; return; }
     try {
@@ -730,44 +764,64 @@
 
   function scheduleNext(ms) { clearTimeout(loopTimer); if (monitoring) loopTimer = setTimeout(runCycle, ms); }
 
-  /** Analisa uma imagem/vídeo para o Slot idx (usado ao vivo e no auto-teste) */
   async function analyzeSourceForSlot(idx, source, sx, sy, sw, sh, isLive) {
     const s = slotState[idx];
     const frameSig = computeFrameSig(source, sx, sy, sw, sh);
-    const moving = isLive && s.prevSig && ncc(frameSig, s.prevSig) < 0.88;
+    const moving = isLive && s.prevSig && (ncc(frameSig, s.prevSig) < 0.89 || meanAbsDiff(frameSig, s.prevSig) > 14);
     s.prevSig = frameSig;
 
     if (moving) {
       s.sawTransition = true;
       $('state' + idx).textContent = '🎰 girando...';
-      if (s.current) { s.pinned = true; $('pin' + idx).hidden = false; }
       return true;
     }
 
-    // PASSO 1: Extrai o ícone quadrado do pergaminho e compara com o banco de ícones!
     const iconExtracted = extractIconFromSource(source, sx, sy, sw, sh, $('iconPrev' + idx));
     const ocrCanvas = preprocessOCRFromSource(source, sx, sy, sw, sh, iconExtracted && iconExtracted.bboxNorm, $('prev' + idx), workCanvases[idx]);
 
-    let detected = iconExtracted ? matchIconSig(iconExtracted.px) : null;
+    // DESTRAVAMENTO AUTOMÁTICO: Se o ícone na tela mudou de cor/formato em relação ao giro anterior,
+    // apaga imediatamente o resultado antigo (ex: sai do Gelo na hora que cair Ferver/Calor!)
+    if (s.current && s.currentIconPx && iconExtracted && iconExtracted.px) {
+      if (!isSameIconCore(iconExtracted.px, s.currentIconPx)) {
+        s.current = null;
+        s.currentIconPx = null;
+        s.pinned = false;
+        s.sawTransition = true;
+        $('pin' + idx).hidden = true;
+      }
+    }
+
+    let detected = null;
     let rawDisplay = '';
     let viaIcon = false;
+    let remainingWords = '';
 
-    if (detected) {
-      viaIcon = true;
-      rawDisplay = `[Ícone] ${detected.b.name}`;
-    } else if (workerReady && ocrCanvas) {
-      // PASSO 2: Lê texto (em Inglês ou Português) e aprende o ícone automaticamente se achar!
+    // PRIORIDADE #1: Lê SEMPRE o TEXTO AO VIVO na tela primeiro!
+    if (workerReady && ocrCanvas) {
       $('state' + idx).textContent = 'lendo...';
       const { data } = await worker.recognize(ocrCanvas);
       if (isLive && !monitoring) return false;
       rawDisplay = (data.text || '').replace(/\s+/g, ' ').trim();
+      remainingWords = extractMeaningfulWords(data.text || '').map(w => w.join(' ')).join(' ').trim();
       detected = matchBloodlineText(data.text || '', false);
+
+      // Se o texto ao vivo identificou com precisão, salva o núcleo deste ícone para quando o texto sumir!
       if (detected && detected.score >= 0.85 && iconExtracted && iconExtracted.px) {
         upsertIconSig(detected.b.key, iconExtracted.px, true);
       }
     }
 
-    $('raw' + idx).textContent = rawDisplay || (iconExtracted ? '[Ícone sem texto]' : '(vazio)');
+    // PRIORIDADE #2: Só usa o banco de ícones se o texto já tiver sumido da tela!
+    if (!detected && iconExtracted && iconExtracted.px) {
+      const iconMatch = matchIconSig(iconExtracted.px);
+      if (iconMatch) {
+        detected = iconMatch;
+        viaIcon = true;
+        rawDisplay = rawDisplay ? `${rawDisplay} → [Ícone] ${iconMatch.b.ptName}` : `[Ícone] ${iconMatch.b.ptName}`;
+      }
+    }
+
+    $('raw' + idx).textContent = remainingWords || rawDisplay || (iconExtracted ? '[Ícone na tela]' : '(vazio)');
     $('sim' + idx).textContent = detected ? `${Math.round(detected.score * 100)}%` : '—';
 
     if (detected) {
@@ -775,28 +829,29 @@
       s.lastUnknownIconPx = null;
       const b = detected.b;
       const isNew = !isLive || b.key !== s.lastKey || s.sawTransition;
-      $('state' + idx).textContent = viaIcon ? 'ícone reconhecido ✓' : 'texto lido ✓';
+      s.currentIconPx = iconExtracted ? iconExtracted.px : null;
+      $('state' + idx).textContent = viaIcon ? 'ícone reconhecido ✓' : 'texto na hora ✓';
       applySlotResult(idx, b, { announce: isNew, playAudio: isNew, pinned: false });
       s.lastKey = b.key;
       s.sawTransition = false;
     } else if (iconExtracted && iconExtracted.px) {
-      // Há um ícone estabilizado no pergaminho, mas ele ainda não está no banco e o nome não está visível
       s.sawTransition = true;
       s.lastUnknownIconPx = iconExtracted.px;
+      // Só mantém resultado antigo se o ícone continuar IDÊNTICO ao anterior; se mudou, mostra na hora!
       if (!s.current) {
         $('card' + idx).className = 'card status unknown';
-        $('title' + idx).textContent = '🔍 ÍCONE DETECTADO';
-        $('name' + idx).textContent = 'Ícone ainda não salvo';
+        $('title' + idx).textContent = remainingWords ? `LIDO: "${remainingWords.toUpperCase()}"` : '🔍 NOVA IMAGEM NA TELA';
+        $('name' + idx).textContent = remainingWords || 'Sem texto visível no recorte';
         $('pill' + idx).hidden = true;
         $('metrics' + idx).hidden = true;
-        $('role' + idx).textContent = 'Gire incluindo a parte de baixo do pergaminho OU identifique este ícone 1 vez abaixo (ou carregue a pasta da Wiki):';
+        $('role' + idx).textContent = 'Se o nome aparece mais embaixo no pergaminho, estique a caixa um pouco mais para baixo (ou salve este ícone abaixo):';
         $('note' + idx).textContent = '';
       } else {
         s.pinned = true;
         $('pin' + idx).hidden = false;
       }
       $('teach' + idx).hidden = false;
-      $('state' + idx).textContent = 'ícone novo na tela';
+      $('state' + idx).textContent = s.current ? '📌 mesmo ícone mantido' : 'aguardando leitura';
     } else {
       s.sawTransition = true;
       $('state' + idx).textContent = s.current ? '📌 resultado mantido' : 'aguardando giro';
@@ -823,7 +878,7 @@
     scheduleNext(anyMoving ? 140 : (Number($('interval').value) || 350));
   }
 
-  /* ==================== 10. PAINEL DOS 2 SLOTS & HISTÓRICO ==================== */
+  /* ==================== 10. PAINEL DOS 2 SLOTS & HISTÓRICO (EM PORTUGUÊS) ==================== */
   function applySlotResult(idx, b, opts = {}) {
     const st = slotState[idx];
     st.current = b;
@@ -838,9 +893,9 @@
     $('pill' + idx).hidden = false;
     $('metrics' + idx).hidden = false;
 
-    $('name' + idx).textContent = `${b.name} (${b.category})`;
+    $('name' + idx).textContent = `${b.displayName}`;
     $('pill' + idx).textContent = `Nota ${s.toFixed(1)} / 10 · ${goalLabel}`;
-    $('role' + idx).textContent = `🎯 ${b.bestFor}`;
+    $('role' + idx).textContent = `🎯 ${b.bestFor} · (${b.category})`;
     $('farm' + idx).textContent = b.farm.toFixed(1);
     $('boss' + idx).textContent = b.boss.toFixed(1);
     $('pvp' + idx).textContent = b.pvp.toFixed(1);
@@ -868,7 +923,7 @@
   }
 
   function addHistory(slotIdx, b, verdict, score) {
-    historyList.unshift({ slot: slotIdx, key: b.key, name: b.name, verdict, score, time: new Date().toLocaleTimeString('pt-BR') });
+    historyList.unshift({ slot: slotIdx, key: b.key, name: b.displayName, verdict, score, time: new Date().toLocaleTimeString('pt-BR') });
     if (historyList.length > 10) historyList.pop();
     const ul = $('history'); ul.innerHTML = '';
     historyList.forEach(item => {
@@ -906,7 +961,7 @@
           .box.reroll{background:#2d1318;border-color:#f87171;color:#f87171;}
           .lbl{font-size:11px;font-weight:800;color:#cbd5e1;margin-bottom:4px;}
           .ver{font-size:17px;font-weight:900;margin:2px 0;}
-          .nm{font-size:15px;font-weight:800;color:#fff;}
+          .nm{font-size:14px;font-weight:800;color:#fff;}
           .sc{font-size:12px;margin-top:4px;color:#e2e8f0;}
         </style>`;
         docPipWin.document.body.innerHTML = `
@@ -959,7 +1014,7 @@
         const v = getVerdict(b), s = activeScore(b);
         box.className = 'box ' + (v === 'spin' ? 'reroll' : v);
         d.getElementById('pv' + idx).textContent = v === 'lock' ? '🛑 TRAVAR!' : v === 'maybe' ? '⚡ TALVEZ' : '🔄 GIRAR';
-        d.getElementById('pn' + idx).textContent = b.name;
+        d.getElementById('pn' + idx).textContent = b.ptName;
         d.getElementById('ps' + idx).textContent = `Nota ${s.toFixed(1)}/10 · ${b.bestFor}`;
       });
     }
@@ -980,8 +1035,8 @@
       pipCtx.fillText(`SLOT ${idx}`, x + 14, y + 28);
       pipCtx.fillStyle = fg; pipCtx.font = 'bold 26px system-ui, sans-serif';
       pipCtx.fillText(!b ? 'AGUARDANDO' : v === 'lock' ? 'TRAVAR!' : v === 'maybe' ? 'TALVEZ' : 'GIRAR!', x + 14, y + 74);
-      pipCtx.fillStyle = '#ffffff'; pipCtx.font = 'bold 20px system-ui, sans-serif';
-      pipCtx.fillText(b ? b.name.slice(0, 17) : '—', x + 14, y + 118);
+      pipCtx.fillStyle = '#ffffff'; pipCtx.font = 'bold 18px system-ui, sans-serif';
+      pipCtx.fillText(b ? b.ptName.slice(0, 18) : '—', x + 14, y + 118);
       if (b) {
         pipCtx.fillStyle = '#dbeafe'; pipCtx.font = '15px system-ui, sans-serif';
         pipCtx.fillText(`Nota: ${activeScore(b).toFixed(1)} / 10`, x + 14, y + 150);
@@ -991,25 +1046,25 @@
     });
   }
 
-  /* ==================== 12. GUIA, TESTE MANUAL & AUTO-TESTE DE IMAGEM ==================== */
+  /* ==================== 12. TABELA TRADUZIDA EM PORTUGUÊS & TESTES ==================== */
   function renderTable() {
     const q = norm($('filter').value), vf = $('filterVerdict').value;
     const tbody = $('blTable').querySelector('tbody'); tbody.innerHTML = '';
     const rows = BLOODLINES
       .map(b => ({ b, s: activeScore(b), v: getVerdict(b) }))
-      .filter(it => (vf === 'all' || it.v === vf) && (!q || it.b.keys.some(k => k.includes(q)) || norm(it.b.bestFor).includes(q)))
+      .filter(it => (vf === 'all' || it.v === vf) && (!q || it.b.keys.some(k => k.includes(q)) || norm(it.b.displayName).includes(q) || norm(it.b.bestFor).includes(q)))
       .sort((a, b) => b.s - a.s);
 
     const frag = document.createDocumentFragment();
     for (const { b, s, v } of rows) {
       const tr = document.createElement('tr');
-      [b.name, s.toFixed(1), b.farm.toFixed(1), b.boss.toFixed(1), b.pvp.toFixed(1), b.bestFor].forEach(val => {
+      [b.displayName, s.toFixed(1), b.farm.toFixed(1), b.boss.toFixed(1), b.pvp.toFixed(1), b.bestFor].forEach(val => {
         const td = document.createElement('td'); td.textContent = val; tr.appendChild(td);
       });
       const tdD = document.createElement('td'); tdD.className = 'd-' + v;
       tdD.textContent = v === 'lock' ? 'TRAVAR' : v === 'maybe' ? 'Situacional' : 'Girar';
       tr.appendChild(tdD);
-      tr.onclick = () => { $('raw1').textContent = `[Guia] ${b.name}`; $('sim1').textContent = '100%'; applySlotResult(1, b, { announce: false, playAudio: true }); };
+      tr.onclick = () => { $('raw1').textContent = `[Guia] ${b.displayName}`; $('sim1').textContent = '100%'; applySlotResult(1, b, { announce: false, playAudio: true }); };
       frag.appendChild(tr);
     }
     tbody.appendChild(frag);
@@ -1034,19 +1089,6 @@
     $('sim' + slotIdx).textContent = `${Math.round(res.score * 100)}%`;
     applySlotResult(slotIdx, res.b, { announce: true, playAudio: true });
   }
-
-  // Permite testar programaticamente qualquer imagem/captura real do jogo em um Slot
-  window.__testImageOnSlot = async function (imgUrl, slotIdx, cropRect) {
-    const img = new Image();
-    img.src = imgUrl;
-    await img.decode();
-    const sx = cropRect ? cropRect.x : 0;
-    const sy = cropRect ? cropRect.y : 0;
-    const sw = cropRect ? cropRect.w : img.naturalWidth;
-    const sh = cropRect ? cropRect.h : img.naturalHeight;
-    await analyzeSourceForSlot(slotIdx, img, sx, sy, sw, sh, false);
-    return slotState[slotIdx].current ? slotState[slotIdx].current.name : null;
-  };
 
   /* ==================== 13. EVENTOS & INIT ==================== */
   $('btnSelect').addEventListener('click', selectWindow);
@@ -1102,7 +1144,6 @@
   $('manual').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); runManualTest(1); } });
   $('btnClearHist').addEventListener('click', () => { historyList.length = 0; $('history').innerHTML = '<li class="empty">Nenhuma Bloodline detectada ainda.</li>'; });
 
-  // Botões de salvar ícone avulso direto no card quando aparecer um ícone inédito sem texto
   [1, 2].forEach(idx => {
     $('btnTeach' + idx).addEventListener('click', () => {
       const px = slotState[idx].lastUnknownIconPx;
@@ -1110,12 +1151,12 @@
       const b = BY_NAME_NORM[bKey] || BY_KEY[bKey];
       if (px && b) {
         upsertIconSig(b.key, px, true);
+        slotState[idx].currentIconPx = px;
         applySlotResult(idx, b, { announce: true, playAudio: true });
       }
     });
   });
 
-  // Importar / Exportar ícones
   $('btnImportFolder').addEventListener('click', () => $('folderInput').click());
   $('folderInput').addEventListener('change', async e => {
     if (e.target.files && e.target.files.length) await importWikiFiles(e.target.files);
@@ -1137,13 +1178,12 @@
     URL.revokeObjectURL(a.href);
   });
 
-  // Popula listas de Bloodlines
   const dl = $('blnames'), s1 = $('teachSel1'), s2 = $('teachSel2');
-  const sortedNames = [...BLOODLINES].sort((a, b) => a.name.localeCompare(b.name));
-  sortedNames.forEach(b => {
-    const o = document.createElement('option'); o.value = b.name; dl.appendChild(o);
-    const o1 = document.createElement('option'); o1.value = b.key; o1.textContent = b.name; s1.appendChild(o1);
-    const o2 = document.createElement('option'); o2.value = b.key; o2.textContent = b.name; s2.appendChild(o2);
+  const sorted = [...BLOODLINES].sort((a, b) => a.displayName.localeCompare(b.displayName, 'pt-BR'));
+  sorted.forEach(b => {
+    const o = document.createElement('option'); o.value = b.ptName; o.label = b.displayName; dl.appendChild(o);
+    const o1 = document.createElement('option'); o1.value = b.key; o1.textContent = b.displayName; s1.appendChild(o1);
+    const o2 = document.createElement('option'); o2.value = b.key; o2.textContent = b.displayName; s2.appendChild(o2);
   });
 
   loadROIs();
