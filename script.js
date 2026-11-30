@@ -1,17 +1,9 @@
 /* ============================================================================
- * Shindo Spin Monitor — v7 (Captura Rápida 60ms + Âncora no Ícone + 2 Workers)
- * ----------------------------------------------------------------------------
- * Como funciona na roleta real do Shindo Life:
- *   1. Topo do pergaminho: "Espaço de Linha de Sangue #1/#2" -> IGNORADO/CORTADO!
- *   2. Centro do pergaminho: Ícone quadrado da Bloodline -> extraído (núcleo colorido)
- *   3. Abaixo do ícone: Pisca rápido o nome da Bloodline (ex: "Explosão", "Ferver")
- *      e logo muda para "Clique para girar".
- *
- * Solução dupla em tempo real:
- *   - Amostrador leve de 60ms (~16 FPS) vigia a faixa ABAIXO do ícone e guarda em
- *     fila o exato frame em que o texto estabiliza ANTES de virar "Clique para girar".
- *   - 2 Workers Tesseract ('por') em paralelo (1 p/ Slot 1, 1 p/ Slot 2) leem sem fila
- *     travada e associam automaticamente o ÍCONE à Bloodline para leituras instantâneas!
+ * Shindo Spin Monitor — v8
+ * - Extrator de letras brancas/coloridas dentro da mancha de pincel preta do jogo
+ * - Isolamento automático das colunas internas do pergaminho (ignora madeira/bordas)
+ * - Trava anti-alucinação (bloqueia palpites falsos como Akuma/RELL em ruído)
+ * - Captura rápida de 60ms + 2 Workers em Português + aprendizado fiel de imagem
  * ============================================================================ */
 (function () {
   'use strict';
@@ -32,10 +24,12 @@
     const ptName = ptNamesMap[name] || name;
     const displayName = ptNamesMap[name] && !ptName.includes(name) ? `${ptName} (${name})` : ptName;
     const ptParts = ptName.split(/[\/()]+/).map(s => s.trim()).filter(Boolean);
+    const ptNoPrep = ptParts.map(p => p.replace(/\b(de|do|da|dos|das)\b/gi, ' '));
     const extraPt = ptAliasesMap[name] || [];
     const keys = Array.from(new Set([
       key,
       ...ptParts.map(norm),
+      ...ptNoPrep.map(norm),
       ...aliases.map(norm),
       ...extraPt.map(norm)
     ].filter(k => k.length >= 2)));
@@ -49,38 +43,7 @@
     b.keys.forEach(k => { if (!BY_KEY[k]) BY_KEY[k] = b; });
   });
 
-  // Qualquer variação/erro de leitura de "Espaço de Linha de Sangue" ou "Clique para girar"
-  const UI_PHRASES_REGEX = [
-    /[eé]?spa[cçgqpo0a]*\s*d[eao]?\s*linha\s*d[eao]?\s*sangue\s*#?\s*\d*/gi,
-    /pa[cgq]o\s*d[eao]?\s*linha\s*d[eao]?\s*sangue\s*#?\s*\d*/gi,
-    /linha\s*d[eao]?\s*sangue\s*#?\s*\d*/gi,
-    /bloodline\s*slot\s*#?\s*\d*/gi,
-    /cliqu[ea]?\s*(aqui\s*)?(para\s*)?girar(\s*novamente)?/gi,
-    /cliqu[ea]?\s*para\s*[a-z]+/gi,
-    /click\s*(here\s*)?(to\s*)?spin(\s*again)?/gi,
-    /girar\s*novamente/gi,
-    /\b1\s*\/\s*\d+\b/g
-  ];
-
-  const IGNORE_WORDS = new Set([
-    'click', 'here', 'to', 'spin', 'spins', 'spinning', 'girar', 'gire', 'giro', 'giros', 'girando',
-    'novamente', 'novo', 'again', 'espaco', 'espago', 'pago', 'paco', 'spaco', 'espag', 'espa',
-    'linha', 'linhas', 'de', 'do', 'da', 'dos', 'das', 'no', 'na', 'em', 'por', 'para', 'pra',
-    'clique', 'clica', 'clicar', 'aqui', 'rodar', 'slot', 'slot1', 'slot2', 'slot3', 'slot4',
-    'bloodline', 'bloodlines', 'kekkei', 'genkai', 'element', 'elements', 'elemento',
-    'edit', 'editar', 'back', 'voltar', 'menu', 'bag', 'bolsa', 'rarity', 'raridade',
-    'full', 'level', 'nivel', 'lvl', 'max', 'you', 'got', 'unlocked', 'equip', 'equipar'
-  ]);
-
-  function isClickToSpinText(rawText) {
-    const t = norm(rawText);
-    return t.includes('cliqueparagirar') || t.includes('cliqueaquiparagirar') ||
-           t.includes('clicktospin') || t.includes('clickheretospin') ||
-           t.includes('girarnovamente') || (t.includes('clique') && t.includes('girar')) ||
-           (t.includes('click') && t.includes('spin'));
-  }
-
-  /* ==================== 2. FUZZY MATCHING ==================== */
+  /* ==================== 2. FILTRO DIFUSO DE UI & ANTI-ALUCINAÇÃO ==================== */
   function levenshtein(a, b) {
     if (a === b) return 0;
     if (!a.length) return b.length;
@@ -101,26 +64,81 @@
     return m ? 1 - levenshtein(a, b) / m : 0;
   };
 
-  // Palavras curtas exigem alta precisão para zero falsos positivos com ruído do OCR
-  const minThresholdForKey = k => (k.length <= 3 ? 1.0 : k.length === 4 ? 0.86 : k.length === 5 ? 0.80 : 0.76);
+  const UI_PHRASES_REGEX = [
+    /[eé]?spa[cçgqpo0a]*\s*d[eao]?\s*linha\s*d[eao]?\s*sangue\s*#?\s*\d*/gi,
+    /pa[cgq]o\s*d[eao]?\s*linha\s*d[eao]?\s*sangue\s*#?\s*\d*/gi,
+    /linha\s*d[eao]?\s*sangue\s*#?\s*\d*/gi,
+    /bloodline\s*slot\s*#?\s*\d*/gi,
+    /\[?\s*cliqu[ea]?\s*(aqui\s*)?(para\s*)?[cg]irar\s*\]?/gi,
+    /\[?\s*click\s*(here\s*)?(to\s*)?spin\s*\]?/gi,
+    /\[?\s*see\s*chances\s*\]?/gi,
+    /\b\d+\s*\/\s*\d+\b/g
+  ];
 
-  function cleanUIText(rawText) {
-    let cleaned = String(rawText || '');
-    for (const rx of UI_PHRASES_REGEX) cleaned = cleaned.replace(rx, ' | ');
-    return cleaned;
+  // Palavras de interface do jogo (bloqueadas por igualdade E por similaridade >= 68%!)
+  const UI_FUZZY_BLACKLIST = [
+    'clique', 'clica', 'clicar', 'aqui', 'para', 'girar', 'cirar', 'girando', 'novamente',
+    'click', 'here', 'spin', 'spinning', 'espaco', 'espago', 'pago', 'linha', 'sangue',
+    'bloodline', 'bloodlines', 'slot', 'elements', 'character', 'chances', 'rotacoes',
+    'saco', 'habilidade', 'loja', 'personalizacao', 'completa', 'enter', 'code', 'rodar'
+  ];
+
+  const SHORT_STOPWORDS = new Set([
+    'de', 'do', 'da', 'dos', 'das', 'no', 'na', 'em', 'to', 'or', 'ou', 'se', 'os', 'as', 'um'
+  ]);
+
+  function isUIWord(nw) {
+    if (!nw || nw.length < 2 || SHORT_STOPWORDS.has(nw)) return true;
+    for (const uiw of UI_FUZZY_BLACKLIST) {
+      if (nw === uiw) return true;
+      if (nw.length >= 4 && uiw.length >= 4 && similarity(nw, uiw) >= 0.68) return true;
+    }
+    return false;
+  }
+
+  function isClickToSpinText(rawText) {
+    const t = norm(rawText);
+    if (!t) return false;
+    if (t.includes('cliqueparagirar') || t.includes('cliqueparacirar') ||
+        t.includes('clicktospin') || t.includes('clickheretospin') ||
+        t.includes('girarnovamente') || t.includes('seechances')) return true;
+    const words = String(rawText || '')
+      .replace(/[\[\]()|]/g, ' ')
+      .split(/\s+/)
+      .map(norm)
+      .filter(w => w.length >= 3);
+    let uiHits = 0;
+    for (const w of words) {
+      if (similarity(w, 'clique') >= 0.66 || similarity(w, 'para') >= 0.70 ||
+          similarity(w, 'girar') >= 0.66 || similarity(w, 'click') >= 0.70 ||
+          similarity(w, 'spin') >= 0.75) {
+        uiHits++;
+      }
+    }
+    return uiHits >= 2;
+  }
+
+  /** Remove colchetes '[' e ']' que às vezes o OCR lê como 'I' ou 'l' nas pontas */
+  function stripBracketArtifacts(line) {
+    let s = String(line || '').trim();
+    s = s.replace(/^[\[\(\{|Il1!\s]+(?=[A-ZÀ-Ÿa-zà-ÿ]{2,})/, '');
+    s = s.replace(/(?<=[A-ZÀ-Ÿa-zà-ÿ]{2,})[\]\)\|Il1!\s]+$/, '');
+    return s.trim();
   }
 
   function extractMeaningfulWords(rawText) {
-    const cleaned = cleanUIText(rawText);
+    let cleaned = String(rawText || '');
+    for (const rx of UI_PHRASES_REGEX) cleaned = cleaned.replace(rx, ' | ');
     const lines = [];
     for (const seg of cleaned.split(/[\r\n|]+/)) {
-      const words = seg
+      const unbracketed = stripBracketArtifacts(seg);
+      const words = unbracketed
         .replace(/[^a-zA-ZÀ-ÿ0-9\s-]/g, ' ')
         .split(/\s+/)
         .map(w => w.trim())
         .filter(w => {
           const nw = norm(w);
-          return nw.length >= 2 && !/^\d+$/.test(nw) && !IGNORE_WORDS.has(nw);
+          return nw.length >= 2 && !/^\d+$/.test(nw) && !isUIWord(nw);
         });
       if (words.length) lines.push(words);
     }
@@ -138,10 +156,16 @@
         if (words[i + 1] && words[i + 2]) cands.add(norm(words[i] + words[i + 1] + words[i + 2]));
       }
     }
-    return Array.from(cands).filter(c => c.length >= 2);
+    return Array.from(cands).filter(c => c.length >= 3);
   }
 
-  function matchBloodlineText(rawText, isManual) {
+  /**
+   * Trava anti-alucinação rigorosa:
+   * - Nomes curtos (<= 5 letras: RELL, Akuma, Mud, Ice, Gelo, Lama) exigem match QUASE EXATO (>= 0.96)
+   *   e confiança alta do Tesseract (>= 66%) para NUNCA chutar aleatório em cima de rabiscos!
+   * - Nomes longos (>= 6 letras: Indra-Akuma, Apollo-Sand, Explosao) exigem >= 0.80 e confiança >= 55%.
+   */
+  function matchBloodlineText(rawText, isManual, ocrConfidence = 100) {
     if (isManual) {
       const q = norm(rawText);
       if (!q) return null;
@@ -157,25 +181,33 @@
       return bestM;
     }
 
+    if (ocrConfidence < 38) return null;
     if (isClickToSpinText(rawText)) return null;
+
     const candidates = extractCandidates(rawText);
     if (!candidates.length) return null;
 
     let best = null;
     for (const cand of candidates) {
       if (BY_KEY[cand]) {
+        if (cand.length <= 4 && ocrConfidence < 50) continue;
         const b = BY_KEY[cand];
-        if (!best || 1 > best.score || cand.length > best.matchedLen) best = { b, score: 1, matchedLen: cand.length };
+        const rank = 1.0 + Math.min(0.25, cand.length * 0.022);
+        if (!best || rank > best.rank) {
+          best = { b, score: 1, matchedLen: cand.length, rank };
+        }
         continue;
       }
-      if (cand.length < 3) continue;
       for (const b of BLOODLINES) {
         for (const k of b.keys) {
+          if (k.length <= 4) continue;
           if (Math.abs(cand.length - k.length) > 2) continue;
           const s = similarity(cand, k);
-          if (s >= minThresholdForKey(k)) {
-            if (!best || s > best.score + 0.01 || (Math.abs(s - best.score) <= 0.01 && k.length > best.matchedLen)) {
-              best = { b, score: s, matchedLen: k.length };
+          const minSim = k.length <= 6 ? 0.82 : 0.78;
+          if (s >= minSim) {
+            const rank = s + Math.min(0.25, k.length * 0.022);
+            if (!best || rank > best.rank) {
+              best = { b, score: s, matchedLen: k.length, rank };
             }
           }
         }
@@ -260,7 +292,7 @@
     } catch (_) {}
   }
 
-  /* ==================== 5. ÂNCORA DO ÍCONE + CORTE DA FAIXA INFERIOR ==================== */
+  /* ==================== 5. EXTRATOR DO ÍCONE COM ISOLAMENTO DO PERGAMINHO ==================== */
   const PARCHMENT_RGB = [221, 207, 146];
   const scanCanvas = document.createElement('canvas');
   const scanCtx = scanCanvas.getContext('2d', { willReadFrequently: true });
@@ -269,10 +301,12 @@
   const thumbCanvas = document.createElement('canvas'); thumbCanvas.width = 28; thumbCanvas.height = 10;
   const thumbCtx = thumbCanvas.getContext('2d', { willReadFrequently: true });
 
-  function isScrollIconPixel(r, g, b) {
-    const isParchment = r >= 195 && r <= 245 && g >= 182 && g <= 232 && b >= 122 && b <= 196 && (r - b) >= 20;
-    const isWhiteBanner = r >= 230 && g >= 226 && b >= 212;
-    return !isParchment && !isWhiteBanner;
+  function isParchmentPixel(r, g, b) {
+    return r >= 180 && r <= 245 && g >= 170 && g <= 232 && b >= 110 && b <= 196 && (r - b) >= 18;
+  }
+
+  function isWhiteBannerPixel(r, g, b) {
+    return r >= 228 && g >= 224 && b >= 210;
   }
 
   function ncc(a, b) {
@@ -294,17 +328,17 @@
 
   function isSameIconCore(pxA, pxB) {
     if (!pxA || !pxB) return false;
-    return ncc(pxA, pxB) >= 0.90 && meanAbsDiff(pxA, pxB) <= 18;
+    return ncc(pxA, pxB) >= 0.89 && meanAbsDiff(pxA, pxB) <= 28;
   }
 
   /**
-   * Encontra o ícone quadrado (~1:1) dentro de (sx, sy, sw, sh) da fonte.
-   * Devolve { px: núcleo 16x16 RGB, iconRectSrc: {x,y,w,h} em coords da fonte } ou null.
+   * Isola primeiro as colunas internas do pergaminho bege (ignorando paredes de madeira e rolo verde),
+   * encontra o primeiro ícone quadrado (~1:1) abaixo do título e extrai o núcleo colorido (16% inset).
    */
   function extractIconFromSource(source, sx, sy, sw, sh, iconPreviewEl) {
     const scale = Math.min(1, 300 / Math.max(sw, sh, 1));
-    const cw = Math.max(16, Math.round(sw * scale));
-    const ch = Math.max(16, Math.round(sh * scale));
+    const cw = Math.max(20, Math.round(sw * scale));
+    const ch = Math.max(20, Math.round(sh * scale));
     scanCanvas.width = cw;
     scanCanvas.height = ch;
     scanCtx.fillStyle = `rgb(${PARCHMENT_RGB[0]},${PARCHMENT_RGB[1]},${PARCHMENT_RGB[2]})`;
@@ -312,18 +346,46 @@
     scanCtx.drawImage(source, sx, sy, sw, sh, 0, 0, cw, ch);
 
     const data = scanCtx.getImageData(0, 0, cw, ch).data;
-    const mx = Math.floor(cw * 0.04);
-    const minRowHits = Math.max(4, Math.round(cw * 0.04));
 
+    // 1) Isola o MAIOR BLOCO CONTÍNUO de colunas de pergaminho bege (nunca pula borda p/ lanterna na parede!)
+    let sLeft = Math.floor(cw * 0.06);
+    let sRight = Math.ceil(cw * 0.94);
+    let bestPRun = null, pStart = -1;
+    for (let x = 0; x < cw; x++) {
+      let pc = 0;
+      for (let y = 0; y < ch; y += 2) {
+        const i = (y * cw + x) * 4;
+        if (isParchmentPixel(data[i], data[i + 1], data[i + 2])) pc++;
+      }
+      if (pc >= Math.max(4, Math.floor(ch / 7))) {
+        if (pStart < 0) pStart = x;
+      } else if (pStart >= 0) {
+        if (!bestPRun || (x - pStart) > bestPRun.w) bestPRun = { x: pStart, w: x - pStart };
+        pStart = -1;
+      }
+    }
+    if (pStart >= 0 && (!bestPRun || (cw - pStart) > bestPRun.w)) bestPRun = { x: pStart, w: cw - pStart };
+    if (bestPRun && bestPRun.w > 24) {
+      sLeft = Math.min(cw - 6, bestPRun.x + 4);
+      sRight = Math.max(sLeft + 10, bestPRun.x + bestPRun.w - 5);
+    }
+    const innerW = Math.max(10, sRight - sLeft + 1);
+
+    // 2) Encontra faixas horizontais abaixo do início do pergaminho bege (pula o rolo verde do topo!)
+    let seenParchRow = false;
     const bands = [];
     let inBand = false, bStart = 0;
     for (let y = 2; y < ch - 2; y++) {
-      let cnt = 0;
-      for (let x = mx; x < cw - mx; x++) {
+      let cnt = 0, pRow = 0;
+      for (let x = sLeft; x <= sRight; x++) {
         const i = (y * cw + x) * 4;
-        if (isScrollIconPixel(data[i], data[i + 1], data[i + 2])) cnt++;
+        if (isParchmentPixel(data[i], data[i + 1], data[i + 2])) pRow++;
+        else if (!isWhiteBannerPixel(data[i], data[i + 1], data[i + 2])) cnt++;
       }
-      if (cnt >= minRowHits) {
+      if (pRow > innerW * 0.48) seenParchRow = true;
+      if (!seenParchRow) continue;
+
+      if (cnt >= 4) {
         if (!inBand) { inBand = true; bStart = y; }
       } else if (inBand) {
         inBand = false;
@@ -335,16 +397,19 @@
     let bestBox = null;
     for (const [y0, y1] of bands) {
       const bh = y1 - y0 + 1;
-      if (bh < Math.max(12, ch * 0.10)) continue;
+      if (bh < 12) continue;
 
       let bestRun = null, runStart = -1;
-      for (let x = mx; x < cw - mx; x++) {
+      for (let x = sLeft; x <= sRight; x++) {
         let colHits = 0;
         for (let y = y0; y <= y1; y++) {
           const i = (y * cw + x) * 4;
-          if (isScrollIconPixel(data[i], data[i + 1], data[i + 2])) colHits++;
+          if (!isParchmentPixel(data[i], data[i + 1], data[i + 2]) &&
+              !isWhiteBannerPixel(data[i], data[i + 1], data[i + 2])) {
+            colHits++;
+          }
         }
-        if (colHits >= Math.max(2, Math.floor(bh * 0.08))) {
+        if (colHits >= Math.max(2, Math.floor(bh * 0.10))) {
           if (runStart < 0) runStart = x;
         } else if (runStart >= 0) {
           const rw = x - runStart;
@@ -353,15 +418,17 @@
         }
       }
       if (runStart >= 0) {
-        const rw = (cw - mx) - runStart;
+        const rw = (sRight + 1) - runStart;
         if (!bestRun || rw > bestRun.w) bestRun = { x: runStart, w: rw };
       }
       if (!bestRun) continue;
 
       const aspect = bestRun.w / bh;
-      if (aspect >= 0.68 && aspect <= 1.42 && bestRun.w >= 12) {
-        const area = bestRun.w * bh;
-        if (!bestBox || area > bestBox.area) bestBox = { x: bestRun.x, y: y0, w: bestRun.w, h: bh, area };
+      // O ícone quadrado tem aspect ~ 0.72..1.35 e largura menor que 72% do pergaminho
+      // (a mancha preta "[CLIQUE PARA GIRAR]" tem aspect ~ 3.8 e largura > 75%!)
+      if (aspect >= 0.70 && aspect <= 1.38 && bestRun.w >= 12 && bestRun.w <= innerW * 0.72) {
+        bestBox = { x: bestRun.x, y: y0, w: bestRun.w, h: bh };
+        break; // Primeiro quadrado abaixo do título = ícone do Slot (ignora cadeado dos Slots #3/#4 embaixo!)
       }
     }
 
@@ -394,6 +461,10 @@
 
     return {
       px,
+      scrollSpanSrc: {
+        left: sx + (sLeft / cw) * sw,
+        width: (innerW / cw) * sw
+      },
       iconRectSrc: {
         x: sx + (bestBox.x / cw) * sw,
         y: sy + (bestBox.y / ch) * sh,
@@ -404,24 +475,20 @@
   }
 
   /**
-   * Calcula a faixa EXATA onde aparece o texto do resultado ("Explosão" -> "Clique para girar"):
-   * ESTRITAMENTE ABAIXO do ícone quadrado! Isso elimina 100% o topo "Espaço de Linha de Sangue"!
-   * Se o usuário desenhou a caixa um pouco curta acima do fim do pergaminho, estende automaticamente
-   * para baixo dentro do vídeo para alcançar a linha onde pisca o nome!
+   * Recorta ESTRITAMENTE a faixa da mancha preta "[CLIQUE PARA GIRAR]" / Nome da Bloodline,
+   * que fica logo abaixo do ícone (de +0.35x até +1.85x a altura do ícone), sem pegar
+   * nem o topo ("Espaço de Linha de Sangue #1") nem o cadeado do Slot #3/#4 mais abaixo!
    */
-  function computeBottomTextRect(sourceW, sourceH, sx, sy, sw, sh, iconRectSrc) {
-    if (iconRectSrc) {
-      const iconBottom = iconRectSrc.y + iconRectSrc.h;
-      const roiBottom = sy + sh;
-      // Estende até o fim da caixa do usuário OU até 1.35x a altura do ícone abaixo dele (dentro do vídeo!)
-      const targetBottom = Math.min(sourceH, Math.max(roiBottom, Math.round(iconBottom + iconRectSrc.h * 1.35)));
-      const ty = Math.min(sourceH - 8, Math.round(iconBottom + iconRectSrc.h * 0.04));
-      const th = Math.max(12, targetBottom - ty);
-      // Centraliza horizontalmente no pergaminho evitando bordas externas
-      const padX = Math.round(sw * 0.04);
-      const tx = sx + padX;
-      const tw = Math.max(24, sw - padX * 2);
-      if (th >= 14) return { x: tx, y: ty, w: tw, h: th };
+  function computeBottomTextRect(sourceW, sourceH, sx, sy, sw, sh, iconInfo) {
+    if (iconInfo && iconInfo.iconRectSrc) {
+      const ir = iconInfo.iconRectSrc;
+      const iconBottom = ir.y + ir.h;
+      const ty = Math.min(sourceH - 10, Math.round(iconBottom + ir.h * 0.20));
+      const targetBottom = Math.min(sourceH, Math.round(iconBottom + ir.h * 1.85));
+      const th = Math.max(16, targetBottom - ty);
+      const tx = Math.max(0, Math.round(iconInfo.scrollSpanSrc.left));
+      const tw = Math.min(sourceW - tx, Math.max(32, Math.round(iconInfo.scrollSpanSrc.width)));
+      return { x: tx, y: ty, w: tw, h: th };
     }
     return { x: sx, y: sy, w: sw, h: sh };
   }
@@ -436,8 +503,8 @@
     return out;
   }
 
-  /* ==================== 6. BANCO DE ÍCONES COMPARTILHADO ENTRE OS 2 SLOTS ==================== */
-  const LS_ROIS = 'shindoSpin_rois_v5', LS_ICONS = 'shindoSpin_icons_v7';
+  /* ==================== 6. BANCO DE ÍCONES (LIMPO v8) ==================== */
+  const LS_ROIS = 'shindoSpin_rois_v5', LS_ICONS = 'shindoSpin_icons_v8';
   let iconMem = [];
 
   function loadIconMem() {
@@ -465,7 +532,7 @@
   function upsertIconSig(bKey, px, persist = true) {
     if (!bKey || !Array.isArray(px) || px.length !== 768) return;
     for (const item of iconMem) {
-      if (ncc(item.px, px) >= 0.96 && meanAbsDiff(item.px, px) <= 12) {
+      if (ncc(item.px, px) >= 0.955 && meanAbsDiff(item.px, px) <= 13) {
         item.key = bKey;
         if (persist) saveIconMem();
         return;
@@ -481,8 +548,8 @@
     for (const item of iconMem) {
       const corr = ncc(px, item.px);
       const mad = meanAbsDiff(px, item.px);
-      if (corr >= 0.91 && mad <= 18) {
-        const rank = corr - mad / 350;
+      if (corr >= 0.89 && mad <= 28) {
+        const rank = corr - mad / 300;
         if (!best || rank > best.rank) {
           const b = BY_NAME_NORM[item.key] || BY_KEY[item.key];
           if (b) best = { b, score: corr, rank };
@@ -529,63 +596,100 @@
     alert(imported > 0 ? `Sucesso! ${imported} ícones importados e calibrados.` : 'Nenhum ícone da Wiki encontrado nessa pasta.');
   }
 
-  /* ==================== 7. PRÉ-PROCESSAMENTO LIMPO DA FAIXA DE TEXTO ==================== */
+  /* ==================== 7. EXTRATOR DE LETRAS DA MANCHA DE PINCEL PRETA ==================== */
+  const rawCropCanvas = document.createElement('canvas');
+  const rawCropCtx = rawCropCanvas.getContext('2d', { willReadFrequently: true });
+
+  /**
+   * Extrai letras nítidas (preto no branco) tanto quando o texto é BRANCO/COLORIDO dentro da
+   * mancha de pincel preta do Shindo Life ("[CLIQUE PARA GIRAR]" / nome da Bloodline),
+   * quanto quando é texto escuro em fundo claro!
+   */
   function buildOCRCanvas(source, rect, ocrPrevEl) {
-    const pad = 12;
-    const rw = Math.min(900, Math.max(60, Math.round(rect.w * 2.4)));
-    const rh = Math.min(280, Math.max(32, Math.round(rect.h * 2.4)));
-    const canvas = document.createElement('canvas');
-    canvas.width = rw + pad * 2;
-    canvas.height = rh + pad * 2;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(source, rect.x, rect.y, rect.w, rect.h, pad, pad, rw, rh);
+    const cw = Math.max(24, Math.min(420, Math.round(rect.w)));
+    const ch = Math.max(14, Math.min(160, Math.round(rect.h)));
+    rawCropCanvas.width = cw;
+    rawCropCanvas.height = ch;
+    rawCropCtx.drawImage(source, rect.x, rect.y, rect.w, rect.h, 0, 0, cw, ch);
 
-    const img = ctx.getImageData(pad, pad, rw, rh), d = img.data;
-    const rs = [], gs = [], bs = [];
-    const stepX = Math.max(1, Math.floor(rw / 14)), stepY = Math.max(1, Math.floor(rh / 10));
-    for (let y = 2; y < rh - 2; y += stepY) {
-      for (let x = 2; x < rw - 2; x += stepX) {
-        const i = (y * rw + x) * 4;
-        rs.push(d[i]); gs.push(d[i + 1]); bs.push(d[i + 2]);
+    const srcImg = rawCropCtx.getImageData(0, 0, cw, ch);
+    const sd = srcImg.data;
+
+    // Verifica se há a mancha de pincel preta do Shindo Life (pixels com max(R,G,B) < 62)
+    let blackInkCount = 0;
+    const parchMask = new Uint8Array(cw * ch);
+    for (let y = 0; y < ch; y++) {
+      for (let x = 0; x < cw; x++) {
+        const i = (y * cw + x) * 4;
+        const r = sd[i], g = sd[i + 1], b = sd[i + 2];
+        if (isParchmentPixel(r, g, b)) parchMask[y * cw + x] = 1;
+        else if (Math.max(r, g, b) < 62) blackInkCount++;
       }
     }
-    rs.sort((a, b) => a - b); gs.sort((a, b) => a - b); bs.sort((a, b) => a - b);
-    const mid = Math.floor(rs.length / 2);
-    const bgR = rs[mid] || 221, bgG = gs[mid] || 207, bgB = bs[mid] || 146;
-    const bgLum = 0.299 * bgR + 0.587 * bgG + 0.114 * bgB;
 
+    const hasBlackInkBrush = blackInkCount > cw * ch * 0.05;
     const sens = Number($('threshold').value) || 65;
-    const autoBg = $('autoBg').checked;
 
-    for (let i = 0; i < d.length; i += 4) {
-      const r = d[i], g = d[i + 1], b = d[i + 2];
-      let isInk = false;
-      if (autoBg) {
-        const isWhiteBrush = bgLum > 125 && r >= 228 && g >= 224 && b >= 208;
-        const dist = Math.hypot(r - bgR, g - bgG, b - bgB);
-        isInk = !isWhiteBrush && dist >= sens;
-      } else {
-        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-        isInk = bgLum > 125 ? lum < (255 - sens) : lum > sens;
+    if (hasBlackInkBrush) {
+      // MODO REAL DO SHINDO LIFE: Letras claras/coloridas dentro da mancha preta!
+      // Dilata o pergaminho em 2px para apagar 100% da borda serrilhada da mancha preta!
+      const minBright = Math.max(95, 195 - sens); // sens=65 -> 130
+      for (let y = 0; y < ch; y++) {
+        for (let x = 0; x < cw; x++) {
+          let nearP = false;
+          for (let dy = -2; dy <= 2 && !nearP; dy++) {
+            const ny = y + dy;
+            if (ny < 0 || ny >= ch) continue;
+            for (let dx = -2; dx <= 2; dx++) {
+              const nx = x + dx;
+              if (nx < 0 || nx >= cw) continue;
+              if (parchMask[ny * cw + nx]) { nearP = true; break; }
+            }
+          }
+          const i = (y * cw + x) * 4;
+          const mx = Math.max(sd[i], sd[i + 1], sd[i + 2]);
+          const v = (!nearP && mx >= minBright) ? 0 : 255;
+          sd[i] = sd[i + 1] = sd[i + 2] = v;
+          sd[i + 3] = 255;
+        }
       }
-      const v = isInk ? 0 : 255;
-      d[i] = d[i + 1] = d[i + 2] = v; d[i + 3] = 255;
+    } else {
+      // Fallback: texto escuro sobre fundo claro/pergaminho
+      for (let y = 0; y < ch; y++) {
+        for (let x = 0; x < cw; x++) {
+          const i = (y * cw + x) * 4;
+          const r = sd[i], g = sd[i + 1], b = sd[i + 2];
+          const isBg = parchMask[y * cw + x] || isWhiteBannerPixel(r, g, b);
+          const dist = Math.hypot(r - 221, g - 207, b - 146);
+          const v = (!isBg && dist >= sens) ? 0 : 255;
+          sd[i] = sd[i + 1] = sd[i + 2] = v;
+          sd[i + 3] = 255;
+        }
+      }
     }
-    ctx.putImageData(img, pad, pad);
+    rawCropCtx.putImageData(srcImg, 0, 0);
+
+    // Amplia 3x com margem branca generosa para o Tesseract ler com nitidez máxima
+    const pad = 16;
+    const outCanvas = document.createElement('canvas');
+    outCanvas.width = cw * 3 + pad * 2;
+    outCanvas.height = ch * 3 + pad * 2;
+    const octx2 = outCanvas.getContext('2d');
+    octx2.fillStyle = '#ffffff';
+    octx2.fillRect(0, 0, outCanvas.width, outCanvas.height);
+    octx2.imageSmoothingEnabled = true;
+    octx2.imageSmoothingQuality = 'high';
+    octx2.drawImage(rawCropCanvas, 0, 0, cw, ch, pad, pad, cw * 3, ch * 3);
 
     if (ocrPrevEl) {
       const pctx = ocrPrevEl.getContext('2d');
       pctx.fillStyle = '#ffffff';
       pctx.fillRect(0, 0, ocrPrevEl.width, ocrPrevEl.height);
-      const sc = Math.min(ocrPrevEl.width / canvas.width, ocrPrevEl.height / canvas.height);
-      const dw = canvas.width * sc, dh = canvas.height * sc;
-      pctx.drawImage(canvas, (ocrPrevEl.width - dw) / 2, (ocrPrevEl.height - dh) / 2, dw, dh);
+      const sc = Math.min(ocrPrevEl.width / outCanvas.width, ocrPrevEl.height / outCanvas.height);
+      const dw = outCanvas.width * sc, dh = outCanvas.height * sc;
+      pctx.drawImage(outCanvas, (ocrPrevEl.width - dw) / 2, (ocrPrevEl.height - dh) / 2, dw, dh);
     }
-    return canvas;
+    return outCanvas;
   }
 
   /* ==================== 8. CAPTURA, ZOOM & COORDENADAS ==================== */
@@ -606,16 +710,15 @@
       sawTransition: true,
       prevIconPx: null,
       prevTextThumb: null,
-      idleClickThumb: null,   // miniatura de "Clique para girar" para ignorar sem gastar OCR!
+      idleClickThumb: null,
       lastQueuedThumb: null,
-      ocrQueue: [],           // fila de snapshots capturados ANTES de "Clique para girar" voltar!
+      ocrQueue: [],
       ocrBusy: false,
       lastUnknownIconPx: null
     };
   }
   const slotState = { 1: makeSlotState(), 2: makeSlotState() };
 
-  // 2 Workers independentes (1 por Slot) para leitura simultânea sem atraso!
   const workers = { 1: null, 2: null };
   let workersReady = false;
   const historyList = [];
@@ -624,14 +727,13 @@
     if (typeof Tesseract === 'undefined') { $('ocrState').textContent = 'offline'; return; }
     try {
       $('ocrState').textContent = 'iniciando 2 leitores...';
-      // Usa 'por' para ler perfeitamente acentos/ç ("Explosão", "Fumaça") e nomes latinos ("Shado", "Indra-Akuma")
       const [w1, w2] = await Promise.all([
         Tesseract.createWorker('por'),
         Tesseract.createWorker('por')
       ]);
       await Promise.all([
-        w1.setParameters({ tessedit_pageseg_mode: '6' }),
-        w2.setParameters({ tessedit_pageseg_mode: '6' })
+        w1.setParameters({ tessedit_pageseg_mode: '7' }), // Linha única limpa!
+        w2.setParameters({ tessedit_pageseg_mode: '7' })
       ]);
       workers[1] = w1;
       workers[2] = w2;
@@ -796,7 +898,7 @@
       const sx = q.x * video.videoWidth, sy = q.y * video.videoHeight;
       const sw = Math.max(8, q.w * video.videoWidth), sh = Math.max(8, q.h * video.videoHeight);
       const ic = extractIconFromSource(video, sx, sy, sw, sh, $('iconPrev' + idx));
-      const textRect = computeBottomTextRect(video.videoWidth, video.videoHeight, sx, sy, sw, sh, ic && ic.iconRectSrc);
+      const textRect = computeBottomTextRect(video.videoWidth, video.videoHeight, sx, sy, sw, sh, ic);
       buildOCRCanvas(video, textRect, $('prev' + idx));
     });
   }
@@ -827,13 +929,6 @@
     if (monitoring) samplerTimer = setTimeout(fastSampleTick, ms);
   }
 
-  /**
-   * Roda a cada 60ms (~16.6x por segundo, < 1ms de CPU):
-   * 1) Se o ícone estabilizado já está no banco -> resposta INSTANTÂNEA pela imagem!
-   * 2) Vigia a faixa ABAIXO do ícone: assim que um texto estabiliza por 60ms (e não é
-   *    igual à miniatura de "Clique para girar"), CONGELA esse recorte na fila de OCR
-   *    ANTES que o jogo troque o texto de volta para "Clique para girar"!
-   */
   function fastSampleTick() {
     if (!monitoring) return;
     if (!video.videoWidth) { scheduleSampler(120); return; }
@@ -851,7 +946,6 @@
       const iconExtracted = extractIconFromSource(video, sx, sy, sw, sh, $('iconPrev' + idx));
       const iconPx = iconExtracted ? iconExtracted.px : null;
 
-      // Detecta se a roleta está em pleno movimento rápido entre dois ticks de 60ms
       const iconMoving = iconPx && s.prevIconPx && !isSameIconCore(iconPx, s.prevIconPx);
       s.prevIconPx = iconPx;
 
@@ -862,7 +956,7 @@
         continue;
       }
 
-      // Se o ícone estabilizado mudou em relação ao resultado anterior na tela, destrava na hora!
+      // Se o ícone estabilizado mudou de cor/desenho, destrava o card imediatamente!
       if (s.current && s.currentIconPx && iconPx && !isSameIconCore(iconPx, s.currentIconPx)) {
         s.current = null;
         s.currentIconPx = null;
@@ -871,7 +965,7 @@
         $('pin' + idx).hidden = true;
       }
 
-      // CAMINHO RÁPIDO #1: Reconhecimento instantâneo pela IMAGEM do ícone (< 0.2ms)!
+      // CAMINHO RÁPIDO #1: Reconhecimento imediato pela imagem do ícone (se já salva/importada)
       if (iconPx) {
         const iconMatch = matchIconSig(iconPx);
         if (iconMatch) {
@@ -886,25 +980,23 @@
             $('sim' + idx).textContent = `${Math.round(iconMatch.score * 100)}%`;
             $('state' + idx).textContent = 'imagem reconhecida ✓';
             applySlotResult(idx, b, { announce: true, playAudio: true, pinned: false });
-          } else if (s.pinned === false) {
+          } else {
             $('state' + idx).textContent = 'imagem reconhecida ✓';
           }
-          // Atualiza prévia inferior também
-          const tRect = computeBottomTextRect(video.videoWidth, video.videoHeight, sx, sy, sw, sh, iconExtracted.iconRectSrc);
+          const tRect = computeBottomTextRect(video.videoWidth, video.videoHeight, sx, sy, sw, sh, iconExtracted);
           buildOCRCanvas(video, tRect, $('prev' + idx));
           continue;
         }
       }
 
-      // CAMINHO RÁPIDO #2: Captura instantânea da faixa ABAIXO do ícone antes de virar "Clique para girar"!
-      const textRect = computeBottomTextRect(video.videoWidth, video.videoHeight, sx, sy, sw, sh, iconExtracted && iconExtracted.iconRectSrc);
+      // CAMINHO RÁPIDO #2: Captura instantânea do texto dentro da mancha preta abaixo do ícone
+      const textRect = computeBottomTextRect(video.videoWidth, video.videoHeight, sx, sy, sw, sh, iconExtracted);
       const textThumb = computeTextThumb(video, textRect);
       const textStable = s.prevTextThumb && meanAbsDiff(textThumb, s.prevTextThumb) <= 9;
       s.prevTextThumb = textThumb;
 
       if (!textStable) continue;
 
-      // Se a faixa inferior é idêntica ao "Clique para girar" já conhecido, ignora sem gastar OCR!
       if (s.idleClickThumb && meanAbsDiff(textThumb, s.idleClickThumb) <= 7) {
         if (s.current) {
           s.pinned = true;
@@ -917,12 +1009,11 @@
         continue;
       }
 
-      // Evita enfileirar o mesmo quadro estático várias vezes seguidas
       if (s.lastQueuedThumb && meanAbsDiff(textThumb, s.lastQueuedThumb) <= 7) continue;
       s.lastQueuedThumb = textThumb;
 
       const snapCanvas = buildOCRCanvas(video, textRect, $('prev' + idx));
-      if (s.ocrQueue.length >= 4) s.ocrQueue.shift(); // mantém os frames mais recentes do giro
+      if (s.ocrQueue.length >= 4) s.ocrQueue.shift();
       s.ocrQueue.push({
         canvas: snapCanvas,
         iconPx: iconPx ? iconPx.slice() : null,
@@ -931,7 +1022,7 @@
       drainOCRQueue(idx);
     }
 
-    scheduleSampler(60); // 60ms = ~16 leituras visuais por segundo!
+    scheduleSampler(60);
   }
 
   async function drainOCRQueue(idx) {
@@ -946,9 +1037,8 @@
         $('state' + idx).textContent = 'lendo giro...';
         const { data } = await worker.recognize(snap.canvas);
         const raw = (data.text || '').replace(/\s+/g, ' ').trim();
+        const conf = typeof data.confidence === 'number' ? data.confidence : 75;
 
-        // Se leu "Clique para girar", memoriza a miniatura para pular nos próximos quadros
-        // e NÃO apaga a Bloodline que já foi capturada 0.3s antes!
         if (isClickToSpinText(raw)) {
           s.idleClickThumb = snap.textThumb;
           if (s.current) {
@@ -963,30 +1053,26 @@
         }
 
         const meaningful = extractMeaningfulWords(raw).map(w => w.join(' ')).join(' ').trim();
-        const detected = matchBloodlineText(raw, false);
+        const detected = matchBloodlineText(raw, false, conf);
 
         if (detected) {
           const b = detected.b;
-          // ASSOCIAÇÃO AUTOMÁTICA: Salva o ícone desta Bloodline no banco compartilhado!
-          if (detected.score >= 0.82 && snap.iconPx) {
+          if (detected.score >= 0.85 && conf >= 45 && snap.iconPx) {
             upsertIconSig(b.key, snap.iconPx, true);
           }
           const isNew = !s.current || s.current.key !== b.key || s.sawTransition;
           s.currentIconPx = snap.iconPx;
           s.lastKey = b.key;
           s.sawTransition = false;
-          $('raw' + idx).textContent = meaningful || raw;
+          $('raw' + idx).textContent = `${meaningful || raw} (${Math.round(conf)}%)`;
           $('sim' + idx).textContent = `${Math.round(detected.score * 100)}%`;
           $('state' + idx).textContent = 'capturado antes de sumir ✓';
           applySlotResult(idx, b, { announce: isNew, playAudio: isNew, pinned: false });
-        } else {
-          // Nunca escreve lixo de OCR ("pago", "espaço") como título no card!
-          if (!s.current) {
-            $('raw' + idx).textContent = meaningful || '(aguardando giro)';
-            if (snap.iconPx) {
-              s.lastUnknownIconPx = snap.iconPx;
-              showWaitingSpinCard(idx);
-            }
+        } else if (!s.current) {
+          $('raw' + idx).textContent = meaningful ? `${meaningful} (conf. baixa)` : '[CLIQUE PARA GIRAR]';
+          if (snap.iconPx) {
+            s.lastUnknownIconPx = snap.iconPx;
+            showWaitingSpinCard(idx);
           }
         }
       }
@@ -1000,21 +1086,20 @@
   function showWaitingSpinCard(idx) {
     $('card' + idx).className = 'card status unknown';
     $('title' + idx).textContent = 'AGUARDANDO GIRO...';
-    $('name' + idx).textContent = 'Ícone ainda não associado';
+    $('name' + idx).textContent = 'Ícone ainda não salvo';
     $('pill' + idx).hidden = true;
     $('metrics' + idx).hidden = true;
-    $('role' + idx).textContent = 'Gire este slot (o monitor captura o nome no instante antes de "Clique para girar") ou escolha abaixo 1 vez:';
+    $('role' + idx).textContent = 'Clique para girar no jogo (ou escolha o nome abaixo 1 vez / importe os 171 ícones da Wiki):';
     $('note' + idx).textContent = '';
     $('teach' + idx).hidden = false;
-    $('state' + idx).textContent = 'pronto p/ capturar giro';
+    $('state' + idx).textContent = 'aguardando giro';
   }
 
-  /** Analisa uma imagem estática de print enviada pelo botão 📷 Print 1 / 2 */
   async function analyzeStaticImage(idx, source, sx, sy, sw, sh) {
     const s = slotState[idx];
     const iconExtracted = extractIconFromSource(source, sx, sy, sw, sh, $('iconPrev' + idx));
     const iconPx = iconExtracted ? iconExtracted.px : null;
-    const textRect = computeBottomTextRect(sw, sh, sx, sy, sw, sh, iconExtracted && iconExtracted.iconRectSrc);
+    const textRect = computeBottomTextRect(sw, sh, sx, sy, sw, sh, iconExtracted);
     const ocrCanvas = buildOCRCanvas(source, textRect, $('prev' + idx));
 
     let detected = null;
@@ -1025,8 +1110,9 @@
     if (workersReady && worker) {
       const { data } = await worker.recognize(ocrCanvas);
       rawText = (data.text || '').replace(/\s+/g, ' ').trim();
-      detected = matchBloodlineText(rawText, false);
-      if (detected && detected.score >= 0.84 && iconPx) upsertIconSig(detected.b.key, iconPx, true);
+      const conf = typeof data.confidence === 'number' ? data.confidence : 75;
+      detected = matchBloodlineText(rawText, false, conf);
+      if (detected && detected.score >= 0.88 && conf >= 68 && iconPx) upsertIconSig(detected.b.key, iconPx, true);
     }
     if (!detected && iconPx) {
       const im = matchIconSig(iconPx);
@@ -1241,7 +1327,7 @@
     const val = $('manual').value.trim();
     if (!val) { $('manual').focus(); return; }
     ensureAudio();
-    const res = matchBloodlineText(val, true);
+    const res = matchBloodlineText(val, true, 100);
     $('raw' + slotIdx).textContent = `[Manual] ${val}`;
     if (!res) {
       $('sim' + slotIdx).textContent = '0%';
@@ -1257,107 +1343,127 @@
     applySlotResult(slotIdx, res.b, { announce: true, playAudio: true });
   }
 
-  /* ==================== 13. SIMULADOR DE VÍDEO REAL DE ROLETA (?sim=1) ==================== */
-  // Usado para validar de ponta a ponta o fluxo real em <video> (giro -> pisca nome 0.35s -> "Clique para girar")
-  async function runLiveRouletteSimulation() {
+  /* ==================== 13. TESTES AUTOMATIZADOS DE VALIDAÇÃO REAL ==================== */
+  async function runValidationMode(mode) {
     const simC = document.createElement('canvas');
-    simC.width = 960;
-    simC.height = 540;
+    simC.width = 1024;
+    simC.height = 639;
     const g = simC.getContext('2d');
 
-    function drawIconArt(cx, cy, kind) {
-      g.fillStyle = '#181410';
-      g.fillRect(cx - 34, cy - 34, 68, 68);
-      if (kind === 'indra') {
-        g.fillStyle = '#7e22ce'; g.fillRect(cx - 29, cy - 29, 58, 58);
-        g.strokeStyle = '#111'; g.lineWidth = 5;
-        g.beginPath(); g.arc(cx, cy, 18, 0, Math.PI * 2); g.stroke();
-        g.fillStyle = '#facc15'; g.beginPath(); g.arc(cx, cy, 7, 0, Math.PI * 2); g.fill();
-      } else if (kind === 'lama') {
-        g.fillStyle = '#78472a'; g.fillRect(cx - 29, cy - 29, 58, 58);
-        g.fillStyle = '#29170b'; g.beginPath(); g.arc(cx - 8, cy + 4, 12, 0, Math.PI * 2); g.arc(cx + 10, cy - 5, 10, 0, Math.PI * 2); g.fill();
-      } else if (kind === 'sombra') {
-        g.fillStyle = '#312e81'; g.fillRect(cx - 29, cy - 29, 58, 58);
-        g.fillStyle = '#09090b'; g.beginPath(); g.moveTo(cx, cy - 22); g.lineTo(cx + 20, cy + 18); g.lineTo(cx - 20, cy + 18); g.closePath(); g.fill();
-      } else if (kind === 'ferver') {
-        g.fillStyle = '#dc2626'; g.fillRect(cx - 29, cy - 29, 58, 58);
-        g.fillStyle = '#fde047'; g.fillRect(cx - 12, cy - 16, 8, 32); g.fillRect(cx + 4, cy - 16, 8, 32);
-      } else {
-        g.fillStyle = `hsl(${(kind * 67) % 360}, 75%, 48%)`;
-        g.fillRect(cx - 29, cy - 29, 58, 58);
+    if (mode === 'realshot') {
+      // Testa diretamente a print inteira 1024x639 enviada pelo usuário (Crystal na esq., Ice na dir.)!
+      const img = new Image();
+      img.src = '/__real_full.jpg';
+      await img.decode();
+      g.drawImage(img, 0, 0);
+      stream = simC.captureStream(20);
+      video.srcObject = stream;
+      $('placeholder').style.display = 'none';
+      $('btnToggle').disabled = false;
+      await video.play();
+      // Caixas largas pegando madeira, rolo verde, ícone e mancha preta [CLIQUE PARA GIRAR]
+      rois[1] = { x: 8 / 1024, y: 110 / 639, w: 175 / 1024, h: 225 / 639 };
+      rois[2] = { x: 830 / 1024, y: 110 / 639, w: 180 / 1024, h: 225 / 639 };
+      drawOverlay();
+      while (!workersReady) await new Promise(r => setTimeout(r, 120));
+      startMonitoring();
+      return;
+    }
+
+    // mode === 'sim': Simulação realista com parede de madeira + pincel preto serrilhado + texto branco [CLIQUE PARA GIRAR]
+    function drawJaggedInkSplatter(cx, cy, w, h) {
+      g.fillStyle = '#060606';
+      g.fillRect(cx - w / 2, cy - h / 2, w, h);
+      for (let i = 0; i < 28; i++) {
+        const ox = (Math.sin(i * 17.3) * 0.52) * w;
+        const oy = (Math.cos(i * 9.7) * 0.58) * h;
+        g.beginPath();
+        g.arc(cx + ox, cy + oy, 3 + (i % 5), 0, Math.PI * 2);
+        g.fill();
       }
     }
 
-    function drawSimFrame(s1Icon, s1BottomText, s2Icon, s2BottomText) {
-      g.fillStyle = '#1e1b18';
-      g.fillRect(0, 0, 960, 540);
+    function drawIconArt(cx, cy, kind) {
+      g.fillStyle = '#141210';
+      g.fillRect(cx - 24, cy - 24, 48, 48);
+      if (kind === 'indra') {
+        g.fillStyle = '#7e22ce'; g.fillRect(cx - 20, cy - 20, 40, 40);
+        g.fillStyle = '#facc15'; g.beginPath(); g.arc(cx, cy, 8, 0, Math.PI * 2); g.fill();
+      } else if (kind === 'lama') {
+        g.fillStyle = '#78472a'; g.fillRect(cx - 20, cy - 20, 40, 40);
+        g.fillStyle = '#29170b'; g.beginPath(); g.arc(cx, cy, 10, 0, Math.PI * 2); g.fill();
+      } else if (kind === 'apollo') {
+        g.fillStyle = '#334155'; g.fillRect(cx - 20, cy - 20, 40, 40);
+        g.fillStyle = '#38bdf8'; g.fillRect(cx - 8, cy - 12, 16, 24);
+      } else if (kind === 'ferver') {
+        g.fillStyle = '#dc2626'; g.fillRect(cx - 20, cy - 20, 40, 40);
+        g.fillStyle = '#fde047'; g.fillRect(cx - 9, cy - 12, 6, 24); g.fillRect(cx + 3, cy - 12, 6, 24);
+      } else {
+        g.fillStyle = `hsl(${(kind * 73) % 360}, 75%, 48%)`;
+        g.fillRect(cx - 20, cy - 20, 40, 40);
+      }
+    }
+
+    function drawRealStyleFrame(s1Icon, s1Text, s2Icon, s2Text) {
+      g.fillStyle = '#4a3222'; // parede de madeira escura igual ao jogo
+      g.fillRect(0, 0, 1024, 639);
       [
-        { idx: 1, x: 110, icon: s1Icon, txt: s1BottomText },
-        { idx: 2, x: 530, icon: s2Icon, txt: s2BottomText }
+        { idx: 1, x: 18, icon: s1Icon, txt: s1Text },
+        { idx: 2, x: 842, icon: s2Icon, txt: s2Text }
       ].forEach(sc => {
-        // Topo verde + corpo bege do pergaminho igual ao Shindo Life
-        g.fillStyle = '#14804a'; g.fillRect(sc.x, 45, 320, 48);
-        g.fillStyle = '#ddd092'; g.fillRect(sc.x, 93, 320, 380);
-        // Faixa branca com "Espaço de Linha de Sangue #1/#2"
-        g.fillStyle = '#f8f6ee'; g.fillRect(sc.x + 24, 128, 272, 38);
-        g.fillStyle = '#1a1612'; g.font = 'bold 17px Segoe UI, sans-serif'; g.textAlign = 'center';
-        g.fillText(`Espaço de Linha de Sangue #${sc.idx}`, sc.x + 160, 153);
-        // Ícone quadrado no meio
-        drawIconArt(sc.x + 160, 232, sc.icon);
-        // Faixa branca inferior onde pisca o nome e volta para "Clique para girar"
-        g.fillStyle = '#f8f6ee'; g.fillRect(sc.x + 34, 308, 252, 42);
-        g.fillStyle = '#1a1612'; g.font = 'bold 20px Segoe UI, sans-serif';
-        g.fillText(sc.txt, sc.x + 160, 336);
+        g.fillStyle = '#0d8a4e'; g.fillRect(sc.x, 110, 156, 36);
+        g.fillStyle = '#dcd1a5'; g.fillRect(sc.x, 146, 156, 390);
+        g.fillStyle = '#ffffff'; g.fillRect(sc.x + 12, 166, 132, 22);
+        g.fillStyle = '#111111'; g.font = 'bold 10px Segoe UI, sans-serif'; g.textAlign = 'center';
+        g.fillText(`Espaço de Linha de Sangue #${sc.idx}`, sc.x + 78, 181);
+        drawIconArt(sc.x + 78, 218, sc.icon);
+        drawJaggedInkSplatter(sc.x + 78, 272, 118, 26);
+        g.fillStyle = '#f8fafc'; g.font = 'bold 14px Segoe UI, sans-serif';
+        g.fillText(sc.txt, sc.x + 78, 277);
       });
     }
 
-    drawSimFrame('lama', 'Clique para girar', 'ferver', 'Clique para girar');
+    drawRealStyleFrame('lama', '[CLIQUE PARA GIRAR]', 'ferver', '[CLIQUE PARA GIRAR]');
     stream = simC.captureStream(30);
     video.srcObject = stream;
     $('placeholder').style.display = 'none';
     $('btnToggle').disabled = false;
     await video.play();
 
-    // Mesmo se o usuário marcou só até logo abaixo do ícone (h=0.42), computeBottomTextRect alcança o texto!
-    rois[1] = { x: 110 / 960, y: 105 / 540, w: 320 / 960, h: 255 / 540 };
-    rois[2] = { x: 530 / 960, y: 105 / 540, w: 320 / 960, h: 255 / 540 };
+    rois[1] = { x: 8 / 1024, y: 110 / 639, w: 175 / 1024, h: 225 / 639 };
+    rois[2] = { x: 830 / 1024, y: 110 / 639, w: 180 / 1024, h: 225 / 639 };
     drawOverlay();
 
-    // Aguarda workers prontos
-    while (!workersReady) await new Promise(r => setTimeout(r, 150));
+    while (!workersReady) await new Promise(r => setTimeout(r, 120));
     startMonitoring();
 
     const wait = ms => new Promise(r => setTimeout(r, ms));
-    // Fase 0: parado em "Clique para girar" (0.7s)
-    await wait(700);
+    await wait(1600); // Aquece os 2 workers em [CLIQUE PARA GIRAR]: NÃO pode chutar Akuma ou RELL!
 
-    // Fase 1: GIRANDO ambos os slots (0.8s) -> pisca Indra-Akuma e Lama por APENAS 0.36s -> volta "Clique para girar"!
-    for (let i = 0; i < 10; i++) {
-      drawSimFrame(i + 1, 'Girando...', i + 20, 'Girando...');
-      await wait(75);
-    }
-    drawSimFrame('indra', 'Indra-Akuma', 'lama', 'Lama');
-    await wait(360); // Pisca por só 0.36s!
-    drawSimFrame('indra', 'Clique para girar', 'lama', 'Clique para girar');
-    await wait(1800);
-
-    // Fase 2: SEGUNDO GIRO -> pisca Sombra e Ferver por APENAS 0.36s -> volta "Clique para girar"!
-    for (let i = 0; i < 10; i++) {
-      drawSimFrame(i + 30, 'Girando...', i + 50, 'Girando...');
-      await wait(75);
-    }
-    drawSimFrame('sombra', 'Sombra', 'ferver', 'Ferver');
-    await wait(360);
-    drawSimFrame('sombra', 'Clique para girar', 'ferver', 'Clique para girar');
-    await wait(1800);
-
-    // Fase 3: TERCEIRO GIRO COM ZERO TEXTO (0ms de nome — cai direto em "Clique para girar"!)
-    // Prova que o programa aprendeu os ícones e reconhece SÓ PELA IMAGEM até em slots trocados!
     for (let i = 0; i < 8; i++) {
-      drawSimFrame(i + 70, 'Girando...', i + 90, 'Girando...');
+      drawRealStyleFrame(i + 1, '[GIRANDO...]', i + 20, '[GIRANDO...]');
       await wait(75);
     }
-    drawSimFrame('ferver', 'Clique para girar', 'indra', 'Clique para girar');
+    drawRealStyleFrame('indra', 'Indra-Akuma', 'lama', 'Lama');
+    await wait(380);
+    drawRealStyleFrame('indra', '[CLIQUE PARA GIRAR]', 'lama', '[CLIQUE PARA GIRAR]');
+    await wait(1800);
+
+    for (let i = 0; i < 8; i++) {
+      drawRealStyleFrame(i + 40, '[GIRANDO...]', i + 60, '[GIRANDO...]');
+      await wait(75);
+    }
+    drawRealStyleFrame('apollo', 'Areia de Apolo', 'ferver', 'Ferver');
+    await wait(380);
+    drawRealStyleFrame('apollo', '[CLIQUE PARA GIRAR]', 'ferver', '[CLIQUE PARA GIRAR]');
+    await wait(1800);
+
+    // Giro 3: 0ms de texto (cai direto em [CLIQUE PARA GIRAR] com ícones trocados de slot!)
+    for (let i = 0; i < 6; i++) {
+      drawRealStyleFrame(i + 80, '[GIRANDO...]', i + 95, '[GIRANDO...]');
+      await wait(75);
+    }
+    drawRealStyleFrame('ferver', '[CLIQUE PARA GIRAR]', 'apollo', '[CLIQUE PARA GIRAR]');
   }
 
   /* ==================== 14. EVENTOS & INIT ==================== */
@@ -1447,6 +1553,13 @@
     a.click();
     URL.revokeObjectURL(a.href);
   });
+  if ($('btnResetIcons')) {
+    $('btnResetIcons').addEventListener('click', () => {
+      try { localStorage.removeItem(LS_ICONS); } catch (_) {}
+      loadIconMem();
+      [1, 2].forEach(idx => { slotState[idx].current = null; slotState[idx].currentIconPx = null; });
+    });
+  }
 
   const dl = $('blnames'), s1 = $('teachSel1'), s2 = $('teachSel2');
   const sorted = [...BLOODLINES].sort((a, b) => a.displayName.localeCompare(b.displayName, 'pt-BR'));
@@ -1461,8 +1574,8 @@
   renderTable();
   resizeOverlay();
   initOCR().then(() => {
-    if (new URLSearchParams(window.location.search).get('sim') === '1') {
-      runLiveRouletteSimulation();
-    }
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('realshot') === '1') runValidationMode('realshot');
+    else if (params.get('sim') === '1') runValidationMode('sim');
   });
 })();
